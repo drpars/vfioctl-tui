@@ -84,11 +84,20 @@ class VfioctlTUI(App):
     #menu-hint { padding: 1; color: $text-muted; }
     #command-list { width: 30; border-right: solid $panel; }
     TaskItem.pending Label { color: $text-muted; }
+    /* Under the cursor the muted colour would override the cursor's own text
+       colour: in ansi-dark that is bold default (bright white) on colour 7,
+       unreadable on the Linux console (tty3, 2026-11-29). The ·F<n> suffix
+       still marks the task as pending. */
+    TaskItem.pending.-highlight Label { color: $block-cursor-blurred-foreground; }
+    ListView:focus > TaskItem.pending.-highlight Label { color: $block-cursor-foreground; }
     #preview { height: auto; padding: 0 1; background: $boost; }
     #summary { height: auto; padding: 0 1; color: $text-muted; }
     #run-line { height: auto; padding: 0 1; background: $boost; }
     #status { height: 1; padding: 0 1; }
     #output { height: 1fr; }
+    /* ansi-dark marks only the focused list's row; the other list (the domain
+       picked in Misafiri yönet) would lose its mark. */
+    ListView:ansi:blur > ListItem.-highlight { text-style: bold underline; }
     """
     BINDINGS = [
         Binding("r", "run", "Koştur"),
@@ -132,6 +141,12 @@ class VfioctlTUI(App):
         yield Footer()
 
     def on_mount(self) -> None:
+        # In 16 colours (the Linux console: TERM=linux) the truecolor theme is
+        # folded onto a palette the TUI cannot see. On a light-cyan palette the
+        # menu cursor came out light text on light background (measured on
+        # tty3, 2026-11-29). The ANSI theme uses the palette's own pairs.
+        if self.console.color_system == "standard":
+            self.theme = "ansi-dark"
         table = self.query_one("#history-table", DataTable)
         table.add_columns("başladı", "rc", "komut")
         self.refresh_history()
