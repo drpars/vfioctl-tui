@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vfioctl-tui"
+version = "0.0.1"
+description = "Terminal UI that drives vfioctl as a child process"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12"
+dependencies = ["textual>=8"]
+
+[project.scripts]
+vfioctl-tui = "vfioctl_tui.app:main"
+
+[tool.setuptools]
+packages = ["vfioctl_tui"]
+
+[tool.pyright]
+extraPaths = ["."]

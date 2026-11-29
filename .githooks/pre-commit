@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# gitleaks pre-commit -- stops the commit if staged content holds a secret.
+#
+# The hook is versioned and cloned; the setting that activates it is not.
+# Once per clone:
+#     git config core.hooksPath .githooks
+
+set -uo pipefail
+
+if ! command -v gitleaks >/dev/null 2>&1; then
+    printf '\033[1;31mpre-commit: gitleaks is not installed, commit stopped.\033[0m\n'
+    printf 'Install: sudo pacman -S gitleaks\n'
+    exit 1
+fi
+
+if gitleaks protect --help >/dev/null 2>&1; then
+    gitleaks protect --staged --redact --verbose
+else
+    gitleaks git --staged --redact --verbose .
+fi

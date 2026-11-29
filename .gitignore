@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+
+# Run history lives under $XDG_STATE_HOME, never here; a stray copy must not
+# become a commit -- it names the machine's drives and serials.
+*.log
+index.jsonl
+
+# Extensions that can hold secrets.
+*.env
+*.key
+*.pem
+
+# Editor / system leftovers
+*.swp
+*~
+.DS_Store
