@@ -1,14 +1,18 @@
 """The Textual application.
 
-F0 scope: every command is listed, but only the flagless read-only ones run;
-the rest wait for F1's forms and two-step confirmation. Before anything runs,
-the exact command line is on screen (and `c` copies it).
+Tabs: Menü (tasks, the default face), Komutlar (every command; the expert
+view), Koşu (the live output of whatever runs), Geçmiş.
+
+F1 scope: the menu's "Windows kur (qcow2)" wizard runs; in Komutlar only the
+flagless read-only commands run, the rest wait for F2's forms and two-step
+confirmation. Before anything runs, the exact command line is on screen.
 """
 
 from __future__ import annotations
 
 import os
 import shlex
+from collections.abc import Callable
 from pathlib import Path
 
 from rich.text import Text
@@ -21,9 +25,10 @@ from textual.widgets import (
     TabbedContent, TabPane,
 )
 
-from . import spec
+from . import secret, spec, wizard
 from .history import History, redact
 from .runner import Run
+from .wizard_screen import WizardScreen
 
 ENV_VFIOCTL = "VFIOCTL_TUI_VFIOCTL"
 
@@ -36,19 +41,42 @@ def vfioctl_argv() -> list[str]:
 class CommandItem(ListItem):
     def __init__(self, command: spec.Command):
         self.command = command
-        label = command.name if command.read_only else f"{command.name}  ·F1"
+        label = command.name if command.read_only else f"{command.name}  ·F2"
         super().__init__(Label(label))
         if not command.read_only:
+            self.add_class("pending")
+
+
+# (id, label, phase it arrives in; None = available now)
+TASKS: tuple[tuple[str, str, str | None], ...] = (
+    ("windows-qcow2", "Windows kur — qcow2 disk imajına", None),
+    ("windows-nvme", "Windows kur — NVMe diske", "F4"),
+    ("manage", "Misafiri yönet", "F2"),
+    ("devices", "Cihazı misafire ver / geri al (USB, NVMe, kart)", "F3"),
+    ("host", "Host kurulumu", "F2"),
+    ("acceptance", "Kabul testi", "F4"),
+)
+
+
+class TaskItem(ListItem):
+    def __init__(self, task_id: str, label: str, phase: str | None):
+        self.task_id = task_id
+        self.phase = phase
+        super().__init__(Label(label if phase is None else f"{label}  ·{phase}"))
+        if phase is not None:
             self.add_class("pending")
 
 
 class VfioctlTUI(App):
     TITLE = "vfioctl-tui"
     CSS = """
+    #task-list { height: auto; max-height: 100%; }
+    #menu-hint { padding: 1; color: $text-muted; }
     #command-list { width: 30; border-right: solid $panel; }
-    CommandItem.pending Label { color: $text-muted; }
+    CommandItem.pending Label, TaskItem.pending Label { color: $text-muted; }
     #preview { height: auto; padding: 0 1; background: $boost; }
     #summary { height: auto; padding: 0 1; color: $text-muted; }
+    #run-line { height: auto; padding: 0 1; background: $boost; }
     #status { height: 1; padding: 0 1; }
     #output { height: 1fr; }
     """
@@ -70,7 +98,12 @@ class VfioctlTUI(App):
 
     def compose(self) -> ComposeResult:
         yield Header()
-        with TabbedContent(initial="tab-commands"):
+        with TabbedContent(initial="tab-menu"):
+            with TabPane("Menü", id="tab-menu"):
+                yield ListView(*(TaskItem(*t) for t in TASKS), id="task-list")
+                yield Static(Text(
+                    "Enter: seç · Her görev koşmadan önce tam komutu gösterir. "
+                    "Her komut ve bayrak için: Komutlar sekmesi."), id="menu-hint")
             with TabPane("Komutlar", id="tab-commands"):
                 with Horizontal():
                     yield ListView(*(CommandItem(c) for c in spec.runnable()),
@@ -78,9 +111,11 @@ class VfioctlTUI(App):
                     with Vertical():
                         yield Static(id="preview")
                         yield Static(id="summary")
-                        yield Static(id="status")
-                        yield RichLog(id="output", wrap=False, markup=False,
-                                      highlight=False, max_lines=20000)
+            with TabPane("Koşu", id="tab-run"):
+                yield Static(Text("henüz bir şey koşmadı", style="dim"), id="run-line")
+                yield Static(id="status")
+                yield RichLog(id="output", wrap=False, markup=False,
+                              highlight=False, max_lines=20000)
             with TabPane("Geçmiş", id="tab-history"):
                 yield DataTable(id="history-table", cursor_type="row")
         yield Footer()
@@ -90,7 +125,22 @@ class VfioctlTUI(App):
         table.add_columns("başladı", "rc", "komut")
         self.refresh_history()
         self.show_command(self.selected)
-        self.query_one("#command-list", ListView).focus()
+        self.query_one("#task-list", ListView).focus()
+
+    def on_tabbed_content_tab_activated(self, event: TabbedContent.TabActivated) -> None:
+        self.refresh_bindings()
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        # r and c act on the Komutlar list; anywhere else they would run or
+        # copy a command the user cannot see.
+        # q and s belong to the main screen: in the wizard a stray q on a
+        # checkbox would quit with the form half filled.
+        on_main = self.screen is self.screen_stack[0]
+        if action in ("run", "copy"):
+            return on_main and self.query_one(TabbedContent).active == "tab-commands"
+        if action in ("quit", "stop"):
+            return on_main
+        return True
 
     # -- selection and preview -------------------------------------------
 
@@ -109,7 +159,7 @@ class VfioctlTUI(App):
         self.query_one("#preview", Static).update(Text(f"$ {line}", style="bold"))
         note = command.summary
         if not command.read_only:
-            note += " — formu F1'de gelecek; şimdilik koşmaz"
+            note += " — formu F2'de gelecek; şimdilik koşmaz"
         self.query_one("#summary", Static).update(Text(note))
 
     def on_list_view_highlighted(self, event: ListView.Highlighted) -> None:
@@ -117,7 +167,31 @@ class VfioctlTUI(App):
             self.show_command(event.item.command)
 
     def on_list_view_selected(self, event: ListView.Selected) -> None:
-        self.action_run()
+        if isinstance(event.item, TaskItem):
+            self.open_task(event.item)
+        else:
+            self.action_run()
+
+    # -- menu tasks -------------------------------------------------------
+
+    def open_task(self, item: TaskItem) -> None:
+        if item.phase is not None:
+            self.notify(f"Bu görev {item.phase}'de gelecek.", severity="warning")
+            return
+        if self._busy:
+            self.notify("Bir komut zaten koşuyor", severity="warning")
+            return
+        if item.task_id == "windows-qcow2":
+            self.push_screen(WizardScreen(vfioctl_argv()), self.wizard_done)
+
+    def wizard_done(self, result: tuple[dict, str] | None) -> None:
+        if result is None:
+            return
+        values, password = result
+        pw_file = secret.write_password(password)
+        argv = vfioctl_argv() + wizard.build_argv(values, str(pw_file))
+        self._busy = True
+        self.execute(argv, cleanup=lambda: secret.remove(pw_file))
 
     def set_status(self, text: str, style: str = "") -> None:
         self.query_one("#status", Static).update(Text(text, style=style))
@@ -138,11 +212,10 @@ class VfioctlTUI(App):
             self.notify("Bir komut zaten koşuyor", severity="warning")
             return
         if not command.read_only:
-            self.notify("Bu komutun formu F1'de gelecek; F0 yalnız okuma komutlarını koşar.",
-                        severity="warning")
+            self.notify("Bu komutun formu F2'de gelecek; şimdilik yalnız okuma "
+                        "komutları koşar.", severity="warning")
             return
         self._busy = True
-        self.query_one(TabbedContent).active = "tab-commands"
         self.execute(self.argv_for(command))
 
     def action_stop(self) -> None:
@@ -156,10 +229,14 @@ class VfioctlTUI(App):
                             "yellow")
 
     @work(exclusive=True, group="run")
-    async def execute(self, argv: list[str]) -> None:
+    async def execute(self, argv: list[str],
+                      cleanup: Callable[[], None] | None = None) -> None:
+        self.query_one(TabbedContent).active = "tab-run"
         log = self.query_one("#output", RichLog)
         log.clear()
-        log.write(Text(f"$ {shlex.join(redact(argv))}", style="bold"))
+        line = f"$ {shlex.join(redact(argv))}"
+        self.query_one("#run-line", Static).update(Text(line, style="bold"))
+        log.write(Text(line, style="bold"))
         record = self.history.begin(argv)
         run = Run(argv)
         rc: int | None = None
@@ -180,6 +257,8 @@ class VfioctlTUI(App):
         finally:
             if run.proc is not None and run.proc.returncode is None:
                 run.stop(force=True)
+            if cleanup is not None:
+                cleanup()
             self.history.finish(record, rc)
             self._run = None
             self._busy = False
@@ -210,7 +289,8 @@ class VfioctlTUI(App):
             log.write(Text(f"# {path}", style="dim"))
             for line in text.splitlines():
                 log.write(Text.from_ansi(line))
-        self.query_one(TabbedContent).active = "tab-commands"
+        self.query_one("#run-line", Static).update(Text(f"# {path.name}", style="dim"))
+        self.query_one(TabbedContent).active = "tab-run"
 
     def on_unmount(self) -> None:
         if self._run is not None:

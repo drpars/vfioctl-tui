@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from textual.widgets import RichLog, Static
+from textual.widgets import RichLog, Static, TabbedContent
 
 from vfioctl_tui.app import ENV_VFIOCTL, VfioctlTUI
 from vfioctl_tui.history import History
@@ -34,6 +34,9 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
     async def test_preview_then_run_streams_and_records(self):
         app = self.app()
         async with app.run_test(size=(120, 40)) as pilot:
+            app.query_one(TabbedContent).active = "tab-commands"
+            app.query_one("#command-list").focus()
+            await pilot.pause()
             preview = str(app.query_one("#preview", Static).render())
             self.assertIn(shlex.join(FAKE + ["doctor"]), preview)
 
@@ -52,6 +55,9 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
     async def test_writing_command_does_not_run_in_f0(self):
         app = self.app()
         async with app.run_test(size=(120, 40)) as pilot:
+            app.query_one(TabbedContent).active = "tab-commands"
+            app.query_one("#command-list").focus()
+            await pilot.pause()
             names = [i.command.name for i in app.query("CommandItem")]
             await pilot.press(*["down"] * names.index("install"))
             self.assertEqual(app.selected.name, "install")

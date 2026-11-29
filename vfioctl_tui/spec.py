@@ -149,6 +149,13 @@ COMMANDS: tuple[Command, ...] = (
 )
 
 
+def command(*path: str) -> Command:
+    for c in COMMANDS:
+        if c.path == path:
+            return c
+    raise KeyError(" ".join(path))
+
+
 def runnable() -> list[Command]:
     return [c for c in COMMANDS if c.runnable]
 
