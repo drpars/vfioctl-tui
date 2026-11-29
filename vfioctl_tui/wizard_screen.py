@@ -72,12 +72,14 @@ class WizardScreen(Screen):
         Binding("ctrl+p", "back", "Geri"),
     ]
 
-    def __init__(self, vfioctl: list[str], isos: list[Path] | None = None):
+    def __init__(self, vfioctl: list[str], isos: list[Path] | None = None,
+                 mode: wizard.Mode = wizard.QCOW2):
         super().__init__()
         self.vfioctl = vfioctl
+        self.mode = mode
         self.isos = find_isos() if isos is None else isos
-        self.steps = wizard.all_steps()
-        self.values = wizard.initial_values()
+        self.steps = wizard.all_steps(mode)
+        self.values = wizard.initial_values(mode)
         self.index = 0
 
     # -- layout -----------------------------------------------------------
@@ -140,7 +142,7 @@ class WizardScreen(Screen):
     # -- state ------------------------------------------------------------
 
     def field_by_id(self, widget_id: str) -> wizard.Field | None:
-        for f in wizard.all_fields():
+        for f in wizard.all_fields(self.mode):
             if widget_id in (f.widget_id, f.widget_id + "-path"):
                 return f
         return None
@@ -180,7 +182,7 @@ class WizardScreen(Screen):
         self.refresh_preview()
 
     def argv(self, password_file: str | None = PASSWORD_FILE_SHOWN) -> list[str]:
-        return self.vfioctl + wizard.build_argv(self.values, password_file)
+        return self.vfioctl + wizard.build_argv(self.values, password_file, self.mode)
 
     def command_line(self) -> str:
         return shlex.join(self.argv())
@@ -188,7 +190,7 @@ class WizardScreen(Screen):
     def refresh_preview(self) -> None:
         self.query_one("#wizard-preview", Static).update(
             Text(f"$ {self.command_line()}", style="bold"))
-        problems = wizard.missing(self.values)
+        problems = wizard.missing(self.values, self.mode)
         self.query_one("#wizard-problems", Static).update(
             Text("Eksik: " + ", ".join(problems)) if problems else "")
         if self.on_summary:
@@ -207,7 +209,7 @@ class WizardScreen(Screen):
         else:
             title, page = self.steps[self.index].title, f"step-{self.index}"
         self.query_one("#step-title", Static).update(
-            f"Windows kur (qcow2) — adım {self.index + 1}/{total}: {title}")
+            f"{self.mode.title} — adım {self.index + 1}/{total}: {title}")
         self.query_one("#pages", ContentSwitcher).current = page
         self.query_one("#back", Button).disabled = self.index == 0
         self.query_one("#next", Button).set_class(self.on_summary, "hidden")
@@ -226,12 +228,14 @@ class WizardScreen(Screen):
         text = Text()
         text.append("Koşacak komut:\n\n", style="bold")
         text.append(self.command_line() + "\n\n")
-        text.append(f"{PASSWORD_FILE_SHOWN}: koşu başlarken "
-                    "$XDG_RUNTIME_DIR/vfioctl-tui altında 0600 açılır, "
-                    "koşu bitince silinir.\n", style="dim")
-        text.append("Kurulum 10 dakika ve üstü sürebilir; çıktı Koşu "
-                    "sekmesinde canlı akar, s ile durdurulur.\n", style="dim")
-        problems = wizard.missing(self.values)
+        if wizard.has_password(self.mode):
+            text.append(f"{PASSWORD_FILE_SHOWN}: koşu başlarken "
+                        "$XDG_RUNTIME_DIR/vfioctl-tui altında 0600 açılır, "
+                        "koşu bitince silinir.\n", style="dim")
+        if self.mode.note:
+            text.append(self.mode.note + "\n",
+                        style="bold yellow" if self.mode is wizard.NVME else "dim")
+        problems = wizard.missing(self.values, self.mode)
         if problems:
             text.append("\nKoşmadan önce düzeltin: " + ", ".join(problems),
                         style="bold red")
@@ -251,11 +255,11 @@ class WizardScreen(Screen):
         self.dismiss(None)
 
     def action_run(self) -> None:
-        problems = wizard.missing(self.values)
+        problems = wizard.missing(self.values, self.mode)
         if problems:
             self.notify("Eksik: " + ", ".join(problems), severity="error")
             return
-        self.dismiss((dict(self.values), str(self.values[wizard.PASSWORD])))
+        self.dismiss((dict(self.values), str(self.values.get(wizard.PASSWORD, ""))))
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         {"back": self.action_back, "next": self.action_next,

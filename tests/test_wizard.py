@@ -10,41 +10,62 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from textual.widgets import Input, RichLog, Static
+from textual.widgets import Checkbox, Input, RichLog, Static
 
 from vfioctl_tui import spec, wizard
 from vfioctl_tui.app import ENV_VFIOCTL, VfioctlTUI
 from vfioctl_tui.history import History
+from vfioctl_tui.screens import ConfirmScreen
 from vfioctl_tui.wizard_screen import PASSWORD_FILE_SHOWN, WizardScreen
 
 FAKE = [sys.executable, str(Path(__file__).with_name("fake_vfioctl.py"))]
 
 
 class Coverage(unittest.TestCase):
-    """Every option of `guest` and `guest build` is in a step, in Gelişmiş, or
-    named in NOT_IN_WIZARD with a reason -- and in exactly one of them."""
+    """In every mode, every option of `guest` and `guest build` is in a step,
+    in Gelişmiş, or named in not_in_wizard with a reason -- exactly one."""
 
     def test_every_flag_has_exactly_one_place(self):
         flags = [o.flags[0] for scope in (wizard.GUEST, wizard.BUILD)
                  for o in spec.command(*scope).options]
-        stepped = [f.key for s in wizard.STEPS for f in s.fields if f.key.startswith("--")]
-        advanced = [f.key for f in wizard.advanced_fields()]
-        excluded = list(wizard.NOT_IN_WIZARD)
-        placed = stepped + advanced + excluded
-        self.assertEqual(sorted(placed), sorted(flags))
-        self.assertEqual(len(placed), len(set(placed)), "a flag is in two places")
+        for mode in wizard.MODES.values():
+            with self.subTest(mode=mode.key):
+                stepped = [f.key for s in mode.steps for f in s.fields
+                           if f.key.startswith("--")]
+                advanced = [f.key for f in wizard.advanced_fields(mode)]
+                excluded = list(mode.not_in_wizard)
+                placed = stepped + advanced + excluded
+                self.assertEqual(sorted(placed), sorted(flags))
+                self.assertEqual(len(placed), len(set(placed)), "a flag is in two places")
 
     def test_stepped_flags_exist(self):
         flags = {f for scope in (wizard.GUEST, wizard.BUILD)
                  for o in spec.command(*scope).options for f in o.flags}
-        for s in wizard.STEPS:
-            for f in s.fields:
-                if f.key.startswith("--"):
-                    self.assertIn(f.key, flags)
+        for mode in wizard.MODES.values():
+            for s in mode.steps:
+                for f in s.fields:
+                    if f.key.startswith("--"):
+                        self.assertIn(f.key, flags, mode.key)
+            for flag in mode.fixed:
+                self.assertIn(flag, mode.not_in_wizard, mode.key)
 
     def test_exclusions_have_reasons(self):
-        for flag, reason in wizard.NOT_IN_WIZARD.items():
-            self.assertTrue(reason.strip(), flag)
+        for mode in wizard.MODES.values():
+            for flag, reason in mode.not_in_wizard.items():
+                self.assertTrue(reason.strip(), (mode.key, flag))
+
+    def test_gate_flags_are_never_fields(self):
+        """A consent is answered over vfioctl's own words, not a checkbox."""
+        for mode in wizard.MODES.values():
+            keys = {f.key for f in wizard.all_fields(mode)}
+            for flag in ("--confirm-wipe", "--confirm-undefine", "--password"):
+                self.assertNotIn(flag, keys, mode.key)
+
+    def test_adopt_keeps_only_what_the_round_reads(self):
+        # guest/build.py cmd_build (88a4827): the rest is refused or read only
+        # after the adopting round has returned.
+        self.assertEqual([f.key for f in wizard.advanced_fields(wizard.ADOPT)],
+                         ["--force"])
 
 
 class Argv(unittest.TestCase):
@@ -83,6 +104,33 @@ class Argv(unittest.TestCase):
         self.assertTrue(wizard.missing(self.values(**{"--user": " "})))
         self.assertIn("Parolalar aynı değil",
                       wizard.missing(self.values(**{wizard.PASSWORD_AGAIN: "y"})))
+
+    def test_nvme_sends_the_controller_and_no_image(self):
+        v = wizard.initial_values(wizard.NVME)
+        v.update({"--user": "drpars", wizard.PASSWORD: "x", wizard.PASSWORD_AGAIN: "x"})
+        self.assertTrue(wizard.missing(v, wizard.NVME))      # address empty
+        v["--system-nvme"] = "0000:03:00.0"
+        self.assertEqual(wizard.missing(v, wizard.NVME), [])
+        argv = wizard.build_argv(v, "/run/pw", wizard.NVME)
+        b = argv.index("build")
+        self.assertEqual(argv[argv.index("--system-nvme") + 1], "0000:03:00.0")
+        self.assertGreater(argv.index("--system-nvme"), b)
+        for absent in ("--disk", "--size", "--adopt", "--confirm-wipe"):
+            self.assertNotIn(absent, argv)
+        self.assertEqual(argv[argv.index("--password-file") + 1], "/run/pw")
+
+    def test_adopt_sends_adopt_and_nothing_of_an_install(self):
+        v = wizard.initial_values(wizard.ADOPT)
+        self.assertEqual(wizard.missing(v, wizard.ADOPT), ["NVMe denetleyicisinin PCI adresi"])
+        v["--system-nvme"] = "0000:03:00.0"
+        self.assertEqual(wizard.missing(v, wizard.ADOPT), [])  # no user, no password
+        argv = wizard.build_argv(v, "/run/pw", wizard.ADOPT)
+        tail = argv[argv.index("build") + 1:]
+        self.assertEqual(tail[0], "--adopt")
+        self.assertIn("--system-nvme", tail)
+        for absent in ("--password-file", "--user", "--locale", "--image-name",
+                       "--setup", "--debloat", "--confirm-wipe"):
+            self.assertNotIn(absent, argv)
 
 
 class Screen(unittest.IsolatedAsyncioTestCase):
@@ -150,6 +198,94 @@ class Screen(unittest.IsolatedAsyncioTestCase):
                                  "password file left behind")
                 log = Path(entry["log"]).read_text(encoding="utf-8")
                 self.assertIn("password-file:", log)
+
+    async def settle(self, app, pilot):
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+    async def confirm(self, app, pilot, expect: str) -> None:
+        self.assertIsInstance(app.screen, ConfirmScreen)
+        body = "".join(str(w.render()) for w in app.screen.query(Static))
+        self.assertIn(expect, body)
+        app.screen.query_one("#confirm-input", Input).value = "EVET"
+        app.screen.action_yes()
+        await self.settle(app, pilot)
+
+    async def open_task(self, app, pilot, task_id):
+        menu = app.query_one("#task-list")
+        menu.index = [i.task_id for i in menu.children].index(task_id)
+        await pilot.press("enter")
+        await pilot.pause()
+        self.assertIsInstance(app.screen, WizardScreen)
+        return app.screen
+
+    async def test_nvme_wizard_through_both_build_gates(self):
+        """Wipe gate, then (--force over a domain on another drive) the
+        undefine gate: each refusal is shown, each EVET adds its own flag, and
+        the password file is there for every run and gone after the last."""
+        app = VfioctlTUI(history=History(Path(self.tmp.name) / "state"))
+        with mock.patch("vfioctl_tui.wizard_screen.find_isos", return_value=[]):
+            async with app.run_test(size=(120, 50)) as pilot:
+                screen = await self.open_task(app, pilot, "windows-nvme")
+                self.assertIs(screen.mode, wizard.NVME)
+                self.assertEqual(len(screen.query("#f-disk")), 0)
+                self.assertEqual(len(screen.query("#f-size")), 0)
+                for wid, value in (("#f-name", "w-sys"),
+                                   ("#f-system-nvme", "0000:03:00.0"),
+                                   ("#f-user", "drpars"),
+                                   ("#f-password", "gizli parola"),
+                                   ("#f-password-again", "gizli parola")):
+                    screen.query_one(wid, Input).value = value
+                screen.query_one("#f-force", Checkbox).value = True
+                for _ in wizard.all_steps(wizard.NVME):
+                    screen.action_next()
+                await pilot.pause()
+                summary = str(screen.query_one("#summary-text", Static).render())
+                self.assertIn("DİSKİ SİLER", summary)
+                self.assertNotIn("--confirm-wipe", screen.command_line())
+                screen.action_run()
+                await pilot.pause()
+
+                await self.confirm(app, pilot, "--force")             # TUI's own
+                await self.confirm(app, pilot, "SAHTE DISK SN-123")   # wipe gate
+                await self.confirm(app, pilot, "ESKI DISK SN-9")      # undefine gate
+                self.assertNotIsInstance(app.screen, ConfirmScreen)
+
+                third, second, first = app.history.entries()
+                self.assertEqual((first["rc"], second["rc"], third["rc"]), (1, 1, 0))
+                self.assertNotIn("--confirm-wipe", first["argv"])
+                self.assertEqual(second["argv"][-1], "--confirm-wipe")
+                self.assertNotIn("--confirm-undefine", second["argv"])
+                self.assertEqual(third["argv"][-2:], ["--confirm-wipe", "--confirm-undefine"])
+                text = "\n".join(s.text for s in app.query_one("#output", RichLog).lines)
+                self.assertIn("password-file: gizli parola", text)
+                for e in (first, second, third):
+                    self.assertNotIn("gizli parola", " ".join(e["argv"]))
+                self.assertEqual(list((self.runtime / "vfioctl-tui").iterdir()), [],
+                                 "password file left behind")
+
+    async def test_adopt_wizard_asks_no_password_and_no_gate(self):
+        app = VfioctlTUI(history=History(Path(self.tmp.name) / "state"))
+        with mock.patch("vfioctl_tui.wizard_screen.find_isos", return_value=[]):
+            async with app.run_test(size=(120, 50)) as pilot:
+                screen = await self.open_task(app, pilot, "windows-adopt")
+                self.assertEqual(len(screen.query("#f-password")), 0)
+                screen.query_one("#f-system-nvme", Input).value = "0000:03:00.0"
+                for _ in wizard.all_steps(wizard.ADOPT):
+                    screen.action_next()
+                await pilot.pause()
+                summary = str(screen.query_one("#summary-text", Static).render())
+                self.assertIn("YAZILMAZ", summary)
+                self.assertNotIn(PASSWORD_FILE_SHOWN, summary)
+                screen.action_run()
+                await self.settle(app, pilot)
+                self.assertNotIsInstance(app.screen, ConfirmScreen)
+                (entry,) = app.history.entries()
+                self.assertEqual(entry["rc"], 0)
+                tail = entry["argv"][entry["argv"].index("build") + 1:]
+                self.assertEqual(tail[0], "--adopt")
+                self.assertNotIn("--password-file", tail)
 
     async def test_missing_fields_block_run(self):
         app = VfioctlTUI(history=History(Path(self.tmp.name) / "state"))

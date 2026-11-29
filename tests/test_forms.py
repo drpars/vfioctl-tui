@@ -12,7 +12,7 @@ from unittest import mock
 from textual.widgets import Input, ListView, RichLog, Static
 
 from vfioctl_tui import form, gates, spec, surface
-from vfioctl_tui.app import ENV_VFIOCTL, VfioctlTUI
+from vfioctl_tui.app import ENV_VFIOCTL, TASKS, VfioctlTUI
 from vfioctl_tui.history import History
 from vfioctl_tui.screens import ActionsScreen, ConfirmScreen, FormScreen
 
@@ -70,6 +70,19 @@ class Argv(unittest.TestCase):
         self.assertIsNone(gates.refusal(c, ["guest", "secureboot"], 0, out))
         self.assertIsNone(gates.refusal(c, ["guest", "secureboot", "--yes"], 1, out))
         self.assertIsNone(gates.refusal(c, ["guest", "secureboot"], 1, ["başka hata"]))
+
+    def test_build_has_two_gates_read_by_the_hint_last_word(self):
+        c = spec.command("guest", "build")
+        argv = ["guest", "build", "--system-nvme", "0000:03:00.0"]
+        wipe = ["HATA: … Bilerek isteniyorsa: vfioctl guest build --system-nvme "
+                "0000:03:00.0 --confirm-wipe"]
+        self.assertEqual(gates.refusal(c, argv, 1, wipe), "--confirm-wipe")
+        undefine = ["HATA: … Bilerek isteniyorsa: vfioctl guest build --system-nvme "
+                    "0000:03:00.0 --force --confirm-wipe --confirm-undefine"]
+        self.assertEqual(gates.refusal(c, argv + ["--force", "--confirm-wipe"], 1,
+                                       undefine), "--confirm-undefine")
+        # A flag mentioned elsewhere in the hint is not the one asked for.
+        self.assertIsNone(gates.refusal(c, argv + ["--confirm-wipe"], 1, wipe))
 
     def test_option_help(self):
         text = ("usage: x [-h] [--a A] [--b | --no-b]\n\noptions:\n"
@@ -165,7 +178,8 @@ class AppForms(unittest.IsolatedAsyncioTestCase):
     async def test_manage_picks_domain_then_action(self):
         app = self.app()
         async with app.run_test(size=(120, 50)) as pilot:
-            app.query_one("#task-list", ListView).index = 2   # Misafiri yönet
+            app.query_one("#task-list", ListView).index = \
+                [t[0] for t in TASKS].index("manage")
             await pilot.press("enter")
             await pilot.pause()
             self.assertIsInstance(app.screen, ActionsScreen)

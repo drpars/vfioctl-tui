@@ -60,12 +60,20 @@ class CommandItem(ListItem):
 # (id, label, phase it arrives in; None = available now)
 TASKS: tuple[tuple[str, str, str | None], ...] = (
     ("windows-qcow2", "Windows kur — qcow2 disk imajına", None),
-    ("windows-nvme", "Windows kur — NVMe diske", "F4"),
+    ("windows-nvme", "Windows kur — NVMe diske (diski siler)", None),
+    ("windows-adopt", "NVMe'de kurulu Windows'u tanımla (diske yazmaz)", None),
     ("manage", "Misafiri yönet", None),
     ("devices", "Cihazı misafire ver / geri al (USB, NVMe, kart)", None),
     ("host", "Host kurulumu", None),
     ("acceptance", "Kabul testi", "F4"),
 )
+
+
+WIZARD_TASKS: dict[str, wizard.Mode] = {
+    "windows-qcow2": wizard.QCOW2,
+    "windows-nvme": wizard.NVME,
+    "windows-adopt": wizard.ADOPT,
+}
 
 
 class TaskItem(ListItem):
@@ -223,8 +231,10 @@ class VfioctlTUI(App):
         if self._busy:
             self.notify("Bir komut zaten koşuyor", severity="warning")
             return
-        if item.task_id == "windows-qcow2":
-            self.push_screen(WizardScreen(vfioctl_argv()), self.wizard_done)
+        if item.task_id in WIZARD_TASKS:
+            mode = WIZARD_TASKS[item.task_id]
+            self.push_screen(WizardScreen(vfioctl_argv(), mode=mode),
+                             lambda result: self.wizard_done(result, mode))
         elif item.task_id == "manage":
             self.push_screen(ActionsScreen(
                 "Misafiri yönet — önce misafiri, sonra işi seçin",
@@ -241,11 +251,12 @@ class VfioctlTUI(App):
                 "Host kurulumu", HOST_ACTIONS, vfioctl_argv(), None,
                 load_help=self.load_help), self.form_done)
 
-    def wizard_done(self, result: tuple[dict, str] | None) -> None:
+    def wizard_done(self, result: tuple[dict, str] | None,
+                    mode: wizard.Mode = wizard.QCOW2) -> None:
         if result is None:
             return
         values, password = result
-        self.request_run(lambda pw: wizard.build_argv(values, pw), password)
+        self.request_run(lambda pw: wizard.build_argv(values, pw, mode), password)
 
     # -- the one way anything runs ---------------------------------------
 

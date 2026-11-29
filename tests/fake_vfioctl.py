@@ -16,6 +16,23 @@ if "setup" in sys.argv and "--start" in sys.argv and "--yes" not in sys.argv:
           "düz VT sorusu sorulamıyor.")
     print(f"Bilerek isteniyorsa: vfioctl {args} --yes")
     sys.exit(1)
+if "build" in sys.argv and "--system-nvme" in sys.argv and "--adopt" not in sys.argv \
+        and "--confirm-wipe" not in sys.argv:
+    # system_nvme_target's no-tty refusal, wiping round (guest/build.py). On
+    # stderr like vfioctl's die().
+    print("sistem diski olacak: SAHTE DISK SN-123 (144d:a80a) @ 0000:03:00.0")
+    print("  BU TUR O DİSKE KURAR: cevap dosyası DiskID 0'ı baştan bölümlüyor")
+    print(f"HATA: onay sorulacak bir terminal yok. Bilerek isteniyorsa: "
+          f"vfioctl {args} --confirm-wipe", file=sys.stderr)
+    sys.exit(1)
+if "build" in sys.argv and "--force" in sys.argv and "w-sys" in sys.argv \
+        and "--confirm-undefine" not in sys.argv:
+    # cmd_clean -> confirm_undefine, reached after the wipe gate: 'w-sys' plays
+    # a defined domain whose system is on ANOTHER drive.
+    print("'w-sys'in sistemi FİZİKSEL BİR DİSKTE: ESKI DISK SN-9 @ 0000:04:00.0")
+    print(f"HATA: onay sorulacak bir terminal yok. Bilerek isteniyorsa: "
+          f"vfioctl {args} --confirm-undefine", file=sys.stderr)
+    sys.exit(1)
 if "--password-file" in sys.argv:
     # Proves the file exists, and holds the password, while vfioctl runs.
     path = sys.argv[sys.argv.index("--password-file") + 1]

@@ -25,7 +25,26 @@ source (88a4827, 2026-11-29), gate by gate:
                             cmd_clean: reads only -- but asked ONLY for a
                             domain on a system NVMe (see below).
   guest build --confirm-wipe
-                            NVMe path, F4: not offered here.
+                            system_nvme_target, wiping round only (an
+                            adopting round refuses the flag and asks nothing).
+                            Before it cmd_build runs guard_resources
+                            (/proc/meminfo), the SB tool lookup, --host-smbios's
+                            `sudo cat` of serial + uuid (a read -- but an
+                            askpass click, so a re-run asks for it again),
+                            guard (virsh reads), tool lookups, ISO is_file,
+                            guard_nvme_free (dumpxml reads), the doctor gate
+                            and nvme_candidate / nvme_identity (sysfs reads;
+                            core.doctor, core.inventory, core.probe and the
+                            modules doctor imports have no write call -- only
+                            pacman -Q, git -C, loginctl queries).
+  guest build --confirm-undefine
+                            --force over a domain whose system is on a drive,
+                            via cmd_clean -> confirm_undefine. Between the wipe
+                            gate and this one the round only reads the
+                            password file. Skipped when the wipe gate already
+                            showed the same drive (cmd_clean confirmed=...).
+                            So one build can refuse twice: each EVET adds its
+                            flag and the next refusal is read the same way.
 
 GATES vfioctl DOES NOT HAVE. `guest clean` on a qcow2 domain and `uninstall`
 delete at once, with no question at all, and `build --force` cleans the
@@ -41,13 +60,15 @@ from . import spec
 
 REFUSAL_MARK = "Bilerek isteniyorsa:"
 
-# command path -> the flag that answers its vfioctl gate
-GATES: dict[tuple[str, ...], str] = {
-    ("selftest",): "--yes",
-    ("guest", "setup"): "--yes",
-    ("guest", "secureboot"): "--yes",
-    ("guest", "nvme"): "--confirm-unattended",
-    ("guest", "clean"): "--confirm-undefine",
+# command path -> the flags that answer its vfioctl gates, in the order the
+# round reaches them
+GATES: dict[tuple[str, ...], tuple[str, ...]] = {
+    ("selftest",): ("--yes",),
+    ("guest", "setup"): ("--yes",),
+    ("guest", "secureboot"): ("--yes",),
+    ("guest", "nvme"): ("--confirm-unattended",),
+    ("guest", "clean"): ("--confirm-undefine",),
+    ("guest", "build"): ("--confirm-wipe", "--confirm-undefine"),
 }
 
 # Gates whose question is "is this a plain VT" rather than "do you mean it".
@@ -85,12 +106,15 @@ def refusal(command: spec.Command | None, argv: list[str], rc: int | None,
     """The flag to re-run with, if this run was a gate's refusal."""
     if command is None or rc in (None, 0):
         return None
-    flag = GATES.get(command.path)
-    if flag is None or flag in argv:
-        return None
+    flags = [f for f in GATES.get(command.path, ()) if f not in argv]
     for line in output:
-        if REFUSAL_MARK in line and flag in line.split(REFUSAL_MARK, 1)[1]:
-            return flag
+        if REFUSAL_MARK not in line:
+            continue
+        # vfioctl's hint is the same command plus the flag, appended last.
+        hint = line.split(REFUSAL_MARK, 1)[1].split()
+        for flag in flags:
+            if hint and hint[-1] == flag:
+                return flag
     return None
 
 
