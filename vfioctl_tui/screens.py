@@ -2,7 +2,8 @@
 
 FormScreen   any vfioctl command, fields from form.py, live preview.
 ActionsScreen  a menu task: pick a domain (optional), pick an action, fill
-               its form. Misafiri yönet and Host kurulumu are two of these.
+               its form. Misafiri yönet, Cihazı misafire ver / geri al and
+               Host kurulumu are three of these.
 ConfirmScreen  type EVET to go on.
 
 No screen runs anything. A form dismisses with (command, values) and the app
@@ -29,6 +30,13 @@ from . import form, spec, surface
 OTHER = "__other__"
 PASSWORD_FILE_SHOWN = "<maskeli parola dosyası>"
 
+# Input hints by metavar: the shape vfioctl parses (guest/build.py USB_IDS,
+# address_parts). A hint only -- vfioctl's refusal is still the check.
+PLACEHOLDERS = {
+    "VENDOR:PRODUCT": "ör. 8087:0032 — takılı olanlar: USB durum işi",
+    "PCI": "ör. 0000:03:00.0 — adaylar: inventory",
+}
+
 
 class FormScreen(Screen):
     CSS = """
@@ -51,7 +59,10 @@ class FormScreen(Screen):
 
     def __init__(self, command: spec.Command, vfioctl: list[str],
                  domains: list[str], prefill: dict[str, str | bool] | None = None,
-                 load_help: bool = True):
+                 load_help: bool = True, focus: str | None = None):
+        """focus: the field key the opening action is about (USB/NVMe address).
+        It gets the cursor, and the form does not run with it empty -- an
+        empty --attach would quietly run the status read instead."""
         super().__init__()
         self.command = command
         self.vfioctl = vfioctl
@@ -60,6 +71,7 @@ class FormScreen(Screen):
         self.values: dict[str, str | bool] = {f.key: "" for f in self.fields}
         self.values.update(prefill or {})
         self.load_help = load_help
+        self.focus_key = focus
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -109,6 +121,7 @@ class FormScreen(Screen):
                                  id=f.widget_id)
                 else:
                     yield Input(value=str(value), password=f.kind == "secret",
+                                placeholder=PLACEHOLDERS.get(f.option.metavar or "", ""),
                                 id=f.widget_id)
             note = ("maskeli: ps çıktısına düşmez; 0600 geçici dosyaya yazılır, "
                     "--password-file ile verilir, koşu bitince silinir"
@@ -117,10 +130,14 @@ class FormScreen(Screen):
 
     def on_mount(self) -> None:
         self.refresh_preview()
-        for widget in self.query("Input, Select, Checkbox"):
-            if widget.display:
-                widget.focus()
-                break
+        target = self.field_by_key(self.focus_key)
+        if target is not None:
+            self.query_one(f"#{target.widget_id}").focus()
+        else:
+            for widget in self.query("Input, Select, Checkbox"):
+                if widget.display:
+                    widget.focus()
+                    break
         if self.load_help:
             self.fetch_help()
 
@@ -143,6 +160,9 @@ class FormScreen(Screen):
                 w.update(text)
 
     # -- state ------------------------------------------------------------
+
+    def field_by_key(self, key: str | None) -> form.FormField | None:
+        return next((f for f in self.fields if f.key == key), None)
 
     def field_by_id(self, widget_id: str) -> form.FormField | None:
         for f in self.fields:
@@ -200,6 +220,9 @@ class FormScreen(Screen):
 
     def action_run(self) -> None:
         problems = form.problems(self.command, self.values)
+        target = self.field_by_key(self.focus_key)
+        if target is not None and not str(self.values.get(target.key, "")).strip():
+            problems.append(f"{target.flag} boş")
         if problems:
             self.notify("Düzeltin: " + ", ".join(problems), severity="error")
             return
@@ -283,6 +306,29 @@ MANAGE_ACTIONS: tuple[tuple[str, tuple[str, ...], dict[str, str | bool]], ...] =
     ("Sil (domain + disk + çalışma dizini)", ("guest", "clean"), {}),
 )
 
+# Fourth item: the field the action is about (FormScreen focus).
+# What each step needs is vfioctl's (guest/build.py, 88a4827): usb only lends
+# to a RUNNING guest and persists nothing; nvme and passthrough only edit a
+# SHUT-OFF domain, and the card itself moves at the next start, in libvirt's
+# hook. That start is the step with the plain-VT gate (setup --start): it goes
+# through the app's two-step confirmation with the TUI's own tty shown.
+# Addresses are typed: the pick lists wait for `inventory --json` (D3) and
+# `guest status --json` (D4); inventory's text is shown, never parsed.
+DEVICE_ACTIONS: tuple[tuple, ...] = (
+    ("Cihazlar ve host'a bedelleri (inventory)", ("inventory",), {}),
+    ("USB — misafirin aldıkları, takılı aygıtlar", ("guest", "usb"), {}),
+    ("USB — koşan misafire ödünç ver", ("guest", "usb"), {}, "guest usb:--attach"),
+    ("USB — geri al", ("guest", "usb"), {}, "guest usb:--detach"),
+    ("NVMe — misafirin aldığı denetleyiciler", ("guest", "nvme"), {}),
+    ("NVMe — kapalı misafire ver", ("guest", "nvme"), {}, "guest nvme:--attach"),
+    ("NVMe — geri al (kapalı misafir)", ("guest", "nvme"), {}, "guest nvme:--detach"),
+    ("Kart — kapalı misafire ver (passthrough)", ("guest", "passthrough"), {}),
+    ("Kart — geri al (passthrough --off)", ("guest", "passthrough"),
+     {"guest passthrough:--off": True}),
+    ("Kartla başlat — düz VT'den (setup --start)", ("guest", "setup"),
+     {"guest setup:--start": True}),
+)
+
 HOST_ACTIONS: tuple[tuple[str, tuple[str, ...], dict[str, str | bool]], ...] = (
     ("Makineyi ölç (doctor)", ("doctor",), {}),
     ("Kurulumun farkını göster (install --check)", ("install",), {"install:--check": True}),
@@ -321,8 +367,8 @@ class ActionsScreen(Screen):
             with Vertical():
                 yield Static("Enter: formu aç · her koşudan önce tam komut "
                              "gösterilir · Esc: geri", id="actions-hint")
-                yield ListView(*(_Entry(label, (path, prefill))
-                                 for label, path, prefill in self.actions),
+                yield ListView(*(_Entry(label, (path, prefill, rest[0] if rest else None))
+                                 for label, path, prefill, *rest in self.actions),
                                id="actions")
         yield Footer()
 
@@ -345,14 +391,14 @@ class ActionsScreen(Screen):
         if event.list_view.id == "domains":
             self.query_one("#actions", ListView).focus()
             return
-        path, extra = event.item.payload
+        path, extra, focus = event.item.payload
         prefill: dict[str, str | bool] = {}
-        if self.domain:
+        if self.domain and path[0] == "guest":
             prefill["guest:--name"] = self.domain
         prefill.update(extra)
         self.app.push_screen(
             FormScreen(spec.command(*path), self.vfioctl, self.domains or [],
-                       prefill, load_help=self.load_help),
+                       prefill, load_help=self.load_help, focus=focus),
             self.form_done)
 
     def form_done(self, result) -> None:

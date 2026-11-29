@@ -10,6 +10,12 @@ if "secureboot" in sys.argv and "--yes" not in sys.argv:
     print("UYARI: sahte BitLocker uyarısı")
     print(f"onay sorulacak bir terminal yok. Bilerek isteniyorsa: vfioctl {args} --yes")
     sys.exit(1)
+if "setup" in sys.argv and "--start" in sys.argv and "--yes" not in sys.argv:
+    # confirm_plain_vt's no-tty refusal (guest/build.py).
+    print("'w' kartı istiyor (0000:01:00.0) ama bu çağrının tty'si yok, yani "
+          "düz VT sorusu sorulamıyor.")
+    print(f"Bilerek isteniyorsa: vfioctl {args} --yes")
+    sys.exit(1)
 if "--password-file" in sys.argv:
     # Proves the file exists, and holds the password, while vfioctl runs.
     path = sys.argv[sys.argv.index("--password-file") + 1]

@@ -35,7 +35,7 @@ from . import domains, form, gates, secret, spec, wizard
 from .history import History, redact
 from .runner import Run
 from .screens import (
-    HOST_ACTIONS, MANAGE_ACTIONS, ActionsScreen, ConfirmScreen, FormScreen,
+    DEVICE_ACTIONS, HOST_ACTIONS, MANAGE_ACTIONS, ActionsScreen, ConfirmScreen, FormScreen,
 )
 from .wizard_screen import WizardScreen
 
@@ -62,7 +62,7 @@ TASKS: tuple[tuple[str, str, str | None], ...] = (
     ("windows-qcow2", "Windows kur — qcow2 disk imajına", None),
     ("windows-nvme", "Windows kur — NVMe diske", "F4"),
     ("manage", "Misafiri yönet", None),
-    ("devices", "Cihazı misafire ver / geri al (USB, NVMe, kart)", "F3"),
+    ("devices", "Cihazı misafire ver / geri al (USB, NVMe, kart)", None),
     ("host", "Host kurulumu", None),
     ("acceptance", "Kabul testi", "F4"),
 )
@@ -229,6 +229,12 @@ class VfioctlTUI(App):
             self.push_screen(ActionsScreen(
                 "Misafiri yönet — önce misafiri, sonra işi seçin",
                 MANAGE_ACTIONS, vfioctl_argv(), domains.list_domains(),
+                load_help=self.load_help), self.form_done)
+        elif item.task_id == "devices":
+            self.push_screen(ActionsScreen(
+                "Cihazı misafire ver / geri al — önce misafiri, sonra işi seçin "
+                "(USB: koşan misafir · NVMe ve kart: kapalı misafir)",
+                DEVICE_ACTIONS, vfioctl_argv(), domains.list_domains(),
                 load_help=self.load_help), self.form_done)
         elif item.task_id == "host":
             self.push_screen(ActionsScreen(
