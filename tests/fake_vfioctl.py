@@ -5,6 +5,13 @@ import time
 
 args = " ".join(sys.argv[1:])
 print(f"fake vfioctl: {args}")
+if sys.argv[1:2] == ["selftest"] and "--preflight" not in sys.argv \
+        and "--yes" not in sys.argv:
+    # core/selftest.py run(): the no-tty refusal, rc=2.
+    print("Bu çağrının tty'si yok, yani düz VT sorusu sorulamıyor — ve cevabı "
+          "varsayılmıyor.")
+    print(f"5 devir turu kartı taşır. Bilerek isteniyorsa: vfioctl {args} --yes")
+    sys.exit(2)
 if "secureboot" in sys.argv and "--yes" not in sys.argv:
     # The shape of vfioctl's refusal without a tty (guest/build.py).
     print("UYARI: sahte BitLocker uyarısı")

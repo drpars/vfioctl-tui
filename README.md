@@ -5,12 +5,14 @@ import vfioctl: it runs the installed `vfioctl` command as a child process,
 shows the exact command line before anything runs, and streams the output
 live.
 
-**Status: F2.** The *Menü* tab has the tasks: *Windows kur* (qcow2 wizard),
-*Misafiri yönet* (pick a domain, then an action), *Host kurulumu*. The
-*Komutlar* tab has every vfioctl command with a form for every flag,
-generated from `vfioctl_tui/spec.py`; the help line beside each flag is
-vfioctl's own `--help`. Device handover (USB, NVMe, card), the NVMe install
-path and the multi-step flows are later phases.
+**Status: F4.** The *Menü* tab has the tasks: *Windows kur* (qcow2 image,
+NVMe drive, or adopting Windows already on a drive), *Misafiri yönet*,
+*Cihazı misafire ver / geri al* (USB, NVMe, card), *Host kurulumu*, and two
+flows: *Kartlı oturum* (card into the domain → preflight → start with the
+card) and *Kabul testi* (preflight → handover rounds). The *Komutlar* tab has
+every vfioctl command with a form for every flag, generated from
+`vfioctl_tui/spec.py`; the help line beside each flag is vfioctl's own
+`--help`.
 
 ## Run
 
@@ -40,6 +42,14 @@ e.g. `VFIOCTL_TUI_VFIOCTL="python3 ~/src/vfioctl/vfioctl"` for a checkout.
 - **The TUI asks where vfioctl does not.** `guest clean` on a qcow2 guest,
   `uninstall` and `guest build --force` delete without a question in vfioctl;
   the TUI asks for `EVET` before running them.
+- **Card steps run from a plain VT only.** The steps that move the card
+  (`selftest` rounds, `guest setup --start`) hunt a failure that kills the
+  graphics session, and a terminal window inside it dies with it. Opened in
+  such a terminal (`/dev/pts`, no `SSH_CONNECTION` — vfioctl's own rule), the
+  TUI does not offer them: a flow is saved and the TUI opened on a VT
+  (Ctrl+Alt+F3) resumes it from *Kaldığı yerden sür*
+  (`$XDG_STATE_HOME/vfioctl-tui/flow.json`). An explicit `--yes` typed into a
+  *Komutlar* form is still honoured: that is the expert's own call.
 - **Completeness is tested, not promised.** `tests/test_completeness.py` walks
   the installed vfioctl's `--help` and compares every command and flag with
   `vfioctl_tui/spec.py`.

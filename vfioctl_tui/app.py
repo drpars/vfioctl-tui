@@ -12,6 +12,11 @@ Every run goes through request_run(): first the TUI's own confirmation for
 the commands that delete with no gate of their own, then the run; if vfioctl
 refused at one of its gates, its output goes into a dialog and an EVET re-runs
 with the gate's flag (gates.py has what was read about each gate).
+
+Flows (flows.py: Kabul testi, Kartlı oturum) chain such runs: each step runs
+only after the previous one returned 0, and the flow is saved before every
+step, so "Kaldığı yerden sür" at the top of the menu picks it up -- on a plain
+VT, where a card step is allowed to run at all.
 """
 
 from __future__ import annotations
@@ -31,11 +36,12 @@ from textual.widgets import (
     TabbedContent, TabPane,
 )
 
-from . import domains, form, gates, secret, spec, wizard
+from . import domains, flows, form, gates, secret, spec, wizard
 from .history import History, redact
 from .runner import Run
 from .screens import (
-    DEVICE_ACTIONS, HOST_ACTIONS, MANAGE_ACTIONS, ActionsScreen, ConfirmScreen, FormScreen,
+    DEVICE_ACTIONS, HOST_ACTIONS, MANAGE_ACTIONS, ActionsScreen, ConfirmScreen,
+    FlowScreen, FormScreen, NoticeScreen, ResumeScreen,
 )
 from .wizard_screen import WizardScreen
 
@@ -65,8 +71,11 @@ TASKS: tuple[tuple[str, str, str | None], ...] = (
     ("manage", "Misafiri yönet", None),
     ("devices", "Cihazı misafire ver / geri al (USB, NVMe, kart)", None),
     ("host", "Host kurulumu", None),
-    ("acceptance", "Kabul testi", "F4"),
+    ("card-session", "Kartlı oturum — kartı ver, denetle, kartla başlat", None),
+    ("acceptance", "Kabul testi — devri art arda N tur sına", None),
 )
+
+RESUME_ID = "resume"
 
 
 WIZARD_TASKS: dict[str, wizard.Mode] = {
@@ -121,6 +130,7 @@ class VfioctlTUI(App):
         self._run: Run | None = None
         self._busy = False
         self._stop_sent = False
+        self.flow_store = flows.FlowStore(self.history.root)
 
     # -- layout -----------------------------------------------------------
 
@@ -159,6 +169,7 @@ class VfioctlTUI(App):
         table.add_columns("başladı", "rc", "komut")
         self.refresh_history()
         self.show_command(self.selected)
+        self.refresh_resume()
         self.query_one("#task-list", ListView).focus()
 
     def on_tabbed_content_tab_activated(self, event: TabbedContent.TabActivated) -> None:
@@ -231,7 +242,11 @@ class VfioctlTUI(App):
         if self._busy:
             self.notify("Bir komut zaten koşuyor", severity="warning")
             return
-        if item.task_id in WIZARD_TASKS:
+        if item.task_id == RESUME_ID:
+            self.open_resume()
+        elif item.task_id in flows.FLOWS:
+            self.open_flow(flows.FLOWS[item.task_id])
+        elif item.task_id in WIZARD_TASKS:
             mode = WIZARD_TASKS[item.task_id]
             self.push_screen(WizardScreen(vfioctl_argv(), mode=mode),
                              lambda result: self.wizard_done(result, mode))
@@ -258,18 +273,92 @@ class VfioctlTUI(App):
         values, password = result
         self.request_run(lambda pw: wizard.build_argv(values, pw, mode), password)
 
+    # -- flows ------------------------------------------------------------
+
+    def refresh_resume(self) -> None:
+        """The first menu item is "Kaldığı yerden sür" while a flow is saved."""
+        tasks = self.query_one("#task-list", ListView)
+        for item in list(tasks.query(TaskItem)):
+            if item.task_id == RESUME_ID:
+                item.remove()
+        state = self.flow_store.load()
+        if state is not None:
+            tasks.insert(0, [TaskItem(RESUME_ID,
+                                      "Kaldığı yerden sür: " + state.describe(), None)])
+            tasks.index = 0
+
+    def open_flow(self, flow: flows.Flow) -> None:
+        def picked(domain: str | None) -> None:
+            if not domain:
+                return
+            if flow.form_path is None:
+                self.run_flow(flows.FlowState(flow.id, domain))
+                return
+            command = spec.command(*flow.form_path)
+            prefill = {flows.SELFTEST_DOMAIN: domain} if flow.form_path == ("selftest",) else {}
+
+            def filled(result: tuple[spec.Command, dict] | None) -> None:
+                if result is not None:
+                    _, values = result
+                    self.run_flow(flows.FlowState(flow.id, domain, values))
+            self.push_screen(FormScreen(command, vfioctl_argv(), domains.list_domains(),
+                                        prefill, load_help=self.load_help), filled)
+        self.push_screen(FlowScreen(flow, vfioctl_argv(), domains.list_domains()), picked)
+
+    def open_resume(self) -> None:
+        state = self.flow_store.load()
+        if state is None:
+            self.refresh_resume()
+            return
+        body = Text(state.describe() + "\n")
+        step = state.definition.steps[state.step]
+        body.append("\n$ " + shlex.join(redact(
+            vfioctl_argv() + step.tail(state.domain, state.values))), style="bold")
+        body.append(f"\n\nkaydedildi: {state.saved}", style="dim")
+
+        def answered(choice: str | None) -> None:
+            if choice == "resume":
+                self.run_flow(state)
+            elif choice == "drop":
+                self.flow_store.clear()
+                self.refresh_resume()
+        self.push_screen(ResumeScreen(body), answered)
+
+    def run_flow(self, state: flows.FlowState) -> None:
+        """Run the flow's current step; on rc=0 the next one. The state is
+        saved before the step, so any stop leaves it pointing here."""
+        flow = state.definition
+        if state.step >= len(flow.steps):
+            self.flow_store.clear()
+            self.refresh_resume()
+            self.notify(f"{flow.label}: bütün adımlar geçti — {state.domain}")
+            return
+        step = flow.steps[state.step]
+        self.flow_store.save(state)
+        self.refresh_resume()
+        if step.card and gates.in_session_terminal():
+            self.push_screen(NoticeScreen(
+                f"{flow.label}: {step.label} — düz VT'den",
+                Text(flows.REDIRECT)))
+            return
+        tail = step.tail(state.domain, state.values)
+        nxt = flows.FlowState(state.flow, state.domain, state.values, state.step + 1)
+        self.request_run(lambda pw: list(tail), then=lambda: self.run_flow(nxt))
+
     # -- the one way anything runs ---------------------------------------
 
     def request_run(self, make_tail: TailBuilder, password: str = "",
-                    confirmed: bool = False) -> None:
-        """Own confirmation (if the command needs one), then run."""
+                    confirmed: bool = False,
+                    then: Callable[[], None] | None = None) -> None:
+        """Own confirmation (if the command needs one), then run. `then` runs
+        after the command (or its re-run past a gate) returned 0."""
         if self._busy:
             self.notify("Bir komut zaten koşuyor", severity="warning")
             return
         tail = make_tail(None)
         warning = None if confirmed else gates.own_confirmation(tail)
         if warning is None:
-            self.start_run(make_tail, password)
+            self.start_run(make_tail, password, then)
             return
         body = Text()
         body.append(warning + "\n\n")
@@ -277,20 +366,26 @@ class VfioctlTUI(App):
 
         def answered(yes: bool | None) -> None:
             if yes:
-                self.start_run(make_tail, password)
+                self.start_run(make_tail, password, then)
         self.push_screen(ConfirmScreen("Bu komut geri alınamaz", body,
                                        "Devam etmek için EVET yazın:"), answered)
 
-    def start_run(self, make_tail: TailBuilder, password: str) -> None:
+    def start_run(self, make_tail: TailBuilder, password: str,
+                  then: Callable[[], None] | None = None) -> None:
         pw_file = secret.write_password(password) if password else None
         argv = vfioctl_argv() + make_tail(str(pw_file) if pw_file else None)
         self._busy = True
         self.execute(argv, cleanup=(lambda: secret.remove(pw_file)) if pw_file else None,
-                     on_done=lambda rc, lines: self.after_run(make_tail, password, rc, lines))
+                     on_done=lambda rc, lines: self.after_run(make_tail, password, rc,
+                                                              lines, then))
 
     def after_run(self, make_tail: TailBuilder, password: str, rc: int | None,
-                  lines: list[str]) -> None:
+                  lines: list[str], then: Callable[[], None] | None = None) -> None:
         """If vfioctl refused at a gate: show its words, re-run on EVET."""
+        if rc == 0:
+            if then is not None:
+                then()
+            return
         tail = make_tail(None)
         command = gates.command_of(tail)
         flag = gates.refusal(command, tail, rc, lines)
@@ -303,13 +398,20 @@ class VfioctlTUI(App):
             body.append("\n")
         if command.path in gates.PLAIN_VT_GATES:
             body.append("\n" + gates.own_tty() + "\n", style="yellow")
+            if gates.in_session_terminal():
+                # User decision (2026-11-29): from a terminal inside the
+                # session the card step is not offered at all.
+                body.append("\n" + flows.REDIRECT_PLAIN, style="bold")
+                self.push_screen(NoticeScreen(
+                    f"vfioctl düz VT istiyor ({flag})", body))
+                return
         body.append(f"\nOnaylarsanız aynı komut {flag} ile yeniden koşar.",
                     style="bold")
 
         def answered(yes: bool | None) -> None:
             if yes:
                 self.request_run(lambda pw: make_tail(pw) + [flag], password,
-                                 confirmed=True)
+                                 confirmed=True, then=then)
         self.push_screen(ConfirmScreen(f"vfioctl onay istiyor ({flag})", body,
                                        "Onaylamak için EVET yazın:"), answered)
 
@@ -388,7 +490,11 @@ class VfioctlTUI(App):
             self._stop_sent = False
             self.refresh_history()
         if on_done is not None:
-            on_done(rc, output)
+            # After this worker ends, not inside it: on_done may start the next
+            # run (a flow step, a gate's re-run), and execute() is exclusive in
+            # its group -- called from here it cancels the worker it is called
+            # from. Measured: a real-vfioctl flow died that way (2026-11-29).
+            self.call_later(on_done, rc, output)
 
     # -- history ----------------------------------------------------------
 

@@ -5,6 +5,9 @@ ActionsScreen  a menu task: pick a domain (optional), pick an action, fill
                its form. Misafiri yönet, Cihazı misafire ver / geri al and
                Host kurulumu are three of these.
 ConfirmScreen  type EVET to go on.
+NoticeScreen   a message, nothing to confirm (the plain-VT redirect).
+FlowScreen     pick the domain a flow (flows.py) runs on, its commands shown.
+ResumeScreen   a saved flow: run its next step, or drop it.
 
 No screen runs anything. A form dismisses with (command, values) and the app
 runs it, so every run lands in the same panel, history and confirmation path.
@@ -335,6 +338,138 @@ HOST_ACTIONS: tuple[tuple[str, tuple[str, ...], dict[str, str | bool]], ...] = (
     ("Host tarafını kur (install)", ("install",), {}),
     ("Kurulanı geri al (uninstall)", ("uninstall",), {}),
 )
+
+
+class NoticeScreen(ModalScreen[None]):
+    """A message with nothing to confirm: Tamam closes it."""
+    CSS = """
+    NoticeScreen { align: center middle; }
+    NoticeScreen #notice-box { width: 90%; max-width: 120; height: auto;
+        max-height: 90%; border: thick $accent; background: $surface; padding: 1 2; }
+    NoticeScreen #notice-title { text-style: bold; color: $accent; }
+    NoticeScreen #notice-body { height: auto; max-height: 24; margin: 1 0; }
+    """
+    BINDINGS = [Binding("escape", "close", "Kapat")]
+
+    def __init__(self, title: str, body: Text):
+        super().__init__()
+        self.title_text = title
+        self.body = body
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="notice-box"):
+            yield Static(self.title_text, id="notice-title")
+            with VerticalScroll(id="notice-body"):
+                yield Static(self.body)
+            yield Button("Tamam", id="notice-ok", variant="primary")
+
+    def on_mount(self) -> None:
+        self.query_one("#notice-ok", Button).focus()
+
+    def action_close(self) -> None:
+        self.dismiss(None)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss(None)
+
+
+class ResumeScreen(ModalScreen[str | None]):
+    """A saved flow: run its next step, or drop it."""
+    CSS = """
+    ResumeScreen { align: center middle; }
+    ResumeScreen #resume-box { width: 90%; max-width: 120; height: auto;
+        border: thick $accent; background: $surface; padding: 1 2; }
+    ResumeScreen #resume-body { height: auto; margin: 1 0; }
+    ResumeScreen #resume-buttons { height: auto; }
+    ResumeScreen #resume-buttons Button { margin-right: 2; }
+    """
+    BINDINGS = [Binding("escape", "back", "Geri")]
+
+    def __init__(self, body: Text):
+        super().__init__()
+        self.body = body
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="resume-box"):
+            yield Static("Yarım kalan akış", id="resume-title")
+            yield Static(self.body, id="resume-body")
+            with Horizontal(id="resume-buttons"):
+                yield Button("Bu adımdan sür", id="resume-go", variant="success")
+                yield Button("Akışı bırak", id="resume-drop", variant="error")
+                yield Button("Geri", id="resume-back")
+
+    def on_mount(self) -> None:
+        self.query_one("#resume-go", Button).focus()
+
+    def action_back(self) -> None:
+        self.dismiss(None)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss({"resume-go": "resume", "resume-drop": "drop"}
+                     .get(event.button.id or ""))
+
+
+class FlowScreen(Screen):
+    """Pick the domain a flow runs on; the steps' commands are shown for it."""
+    CSS = """
+    FlowScreen #flow-title { padding: 0 1; text-style: bold; background: $boost; width: 100%; }
+    FlowScreen #flow-domains { width: 32; border-right: solid $panel; }
+    FlowScreen #flow-hint, FlowScreen #flow-intro { padding: 0 1; color: $text-muted; }
+    FlowScreen #flow-steps { padding: 1 1; }
+    """
+    BINDINGS = [Binding("escape", "cancel", "Geri")]
+
+    def __init__(self, flow, vfioctl: list[str], domains: list[str]):
+        super().__init__()
+        self.flow = flow
+        self.vfioctl = vfioctl
+        self.domains = domains
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        yield Static(self.flow.label, id="flow-title")
+        with Horizontal():
+            with Vertical(id="flow-domains"):
+                yield Static("Misafir", id="flow-hint")
+                yield ListView(*(_Entry(d, d) for d in self.domains), id="domains")
+            with Vertical():
+                yield Static(self.flow.intro, id="flow-intro")
+                yield Static(id="flow-steps")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        if not self.domains:
+            self.query_one("#flow-hint", Static).update(
+                "Tanımlı misafir yok — önce Windows kur")
+        self.query_one("#domains", ListView).focus()
+        self.show_steps(self.domains[0] if self.domains else "<misafir>")
+
+    def show_steps(self, domain: str) -> None:
+        text = Text()
+        for i, step in enumerate(self.flow.steps, 1):
+            text.append(f"{i}. {step.label}", style="bold")
+            if step.card:
+                text.append("  · düz VT", style="yellow")
+            text.append("\n   $ " + shlex.join(self.vfioctl + step.tail(domain, {}))
+                        + "\n")
+        hint = "Enter: başlat · Esc: geri"
+        if self.flow.form_path:
+            hint = ("Enter: seçenek formu (tur sayısı, yoklayıcı…), sonra "
+                    "başlat · Esc: geri")
+        text.append("\n" + hint, style="dim")
+        self.query_one("#flow-steps", Static).update(text)
+
+    def on_list_view_highlighted(self, event: ListView.Highlighted) -> None:
+        if isinstance(event.item, _Entry):
+            self.show_steps(event.item.payload)
+
+    def on_list_view_selected(self, event: ListView.Selected) -> None:
+        event.stop()
+        if isinstance(event.item, _Entry):
+            self.dismiss(event.item.payload)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
 
 
 class ActionsScreen(Screen):

@@ -14,7 +14,7 @@ from vfioctl_tui import form, spec
 from vfioctl_tui.app import ENV_VFIOCTL, TASKS, VfioctlTUI
 from vfioctl_tui.history import History
 from vfioctl_tui.screens import (
-    DEVICE_ACTIONS, ActionsScreen, ConfirmScreen, FormScreen,
+    DEVICE_ACTIONS, ActionsScreen, ConfirmScreen, FormScreen, NoticeScreen,
 )
 
 FAKE = [sys.executable, str(Path(__file__).with_name("fake_vfioctl.py"))]
@@ -99,8 +99,28 @@ class DevicesTask(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.argvs(app),
                              [["guest", "--name", "win-b", "passthrough", "--off"]])
 
+    async def test_card_start_from_session_terminal_is_not_offered(self):
+        # User decision (2026-11-29): no EVET from a terminal in the session.
+        app = self.app()
+        with mock.patch("vfioctl_tui.gates.in_session_terminal", return_value=True):
+            async with app.run_test(size=(120, 50)) as pilot:
+                await self.open_action(app, pilot,
+                                       "Kartla başlat — düz VT'den (setup --start)")
+                app.screen.action_run()
+                await self.settle(app, pilot)
+                self.assertIsInstance(app.screen, NoticeScreen)
+                body = "".join(str(w.render()) for w in app.screen.query(Static))
+                self.assertIn("düz VT sorusu sorulamıyor", body)
+                self.assertIn("Ctrl+Alt+F3", body)
+                self.assertEqual(self.argvs(app),
+                                 [["guest", "--name", "win-b", "setup", "--start"]])
+
     async def test_card_start_goes_through_plain_vt_gate(self):
         app = self.app()
+        with mock.patch("vfioctl_tui.gates.in_session_terminal", return_value=False):
+            await self._card_start_on_vt(app)
+
+    async def _card_start_on_vt(self, app):
         async with app.run_test(size=(120, 50)) as pilot:
             await self.open_action(app, pilot, "Kartla başlat — düz VT'den (setup --start)")
             app.screen.action_run()

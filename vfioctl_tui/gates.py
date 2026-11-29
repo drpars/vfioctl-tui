@@ -118,18 +118,30 @@ def refusal(command: spec.Command | None, argv: list[str], rc: int | None,
     return None
 
 
-def own_tty() -> str:
-    """Where the TUI itself runs, for the plain-VT dialog. This is not
-    vfioctl's check (its stdin is /dev/null and always refuses); it only tells
-    the user which side of that question they are on."""
+def in_session_terminal() -> bool | None:
+    """True: the TUI runs in a terminal inside the graphics session. None: its
+    terminal is unreadable. vfioctl's own rule (core/selftest.py run(),
+    guest/build.py confirm_plain_vt): /dev/pts and no SSH_CONNECTION. This is
+    not vfioctl's check -- its stdin is /dev/null and always refuses -- the
+    TUI reads its own terminal only to keep card steps out of the session
+    (flows.py, user decision 2026-11-29)."""
     try:
         name = os.ttyname(sys.stdin.fileno())
     except OSError:
-        return "TUI'nin terminali okunamadı."
-    if name.startswith("/dev/pts/"):
-        return (f"TUI {name} üzerinde: grafik oturumunun içindeki bir terminal. "
-                "Kart devri sırasında oturum ölürse bu pencere de ölür; doğru "
-                "yer düz bir VT (Ctrl+Alt+F3) ve orada açılan vfioctl-tui.")
+        return None
+    return name.startswith("/dev/pts/") and not os.environ.get("SSH_CONNECTION")
+
+
+def own_tty() -> str:
+    """Where the TUI itself runs, for the plain-VT dialog."""
+    try:
+        name = os.ttyname(sys.stdin.fileno())
+    except OSError:
+        return "TUI'nin terminali okunamadı — düz VT olup olmadığı bilinmiyor."
+    if in_session_terminal():
+        return (f"TUI {name} üzerinde: grafik oturumunun içindeki bir terminal.")
+    if os.environ.get("SSH_CONNECTION"):
+        return f"TUI {name} üzerinde, SSH ile: grafik oturumunun dışında."
     return f"TUI {name} üzerinde: grafik oturumunun dışında."
 
 
