@@ -1,0 +1,363 @@
+"""Screens shared by the menu tasks and the Komutlar tab.
+
+FormScreen   any vfioctl command, fields from form.py, live preview.
+ActionsScreen  a menu task: pick a domain (optional), pick an action, fill
+               its form. Misafiri yönet and Host kurulumu are two of these.
+ConfirmScreen  type EVET to go on.
+
+No screen runs anything. A form dismisses with (command, values) and the app
+runs it, so every run lands in the same panel, history and confirmation path.
+"""
+
+from __future__ import annotations
+
+import shlex
+
+from rich.text import Text
+from textual import work
+from textual.app import ComposeResult
+from textual.binding import Binding
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.screen import ModalScreen, Screen
+from textual.widgets import (
+    Button, Checkbox, Footer, Header, Input, Label, ListItem, ListView, Select,
+    Static,
+)
+
+from . import form, spec, surface
+
+OTHER = "__other__"
+PASSWORD_FILE_SHOWN = "<maskeli parola dosyası>"
+
+
+class FormScreen(Screen):
+    CSS = """
+    FormScreen #form-title { padding: 0 1; text-style: bold; background: $boost; width: 100%; }
+    FormScreen #form-fields { height: 1fr; }
+    FormScreen .field { height: auto; padding: 0 1 1 1; }
+    FormScreen .field Label { text-style: bold; }
+    FormScreen .help { color: $text-muted; }
+    FormScreen .scope { padding: 0 1; color: $accent; text-style: bold; }
+    FormScreen #form-preview { height: auto; padding: 0 1; background: $boost; }
+    FormScreen #form-problems { height: auto; padding: 0 1; color: $warning; }
+    FormScreen #form-buttons { height: auto; padding: 0 1; }
+    FormScreen #form-buttons Button { margin-right: 2; }
+    FormScreen .hidden { display: none; }
+    """
+    BINDINGS = [
+        Binding("escape", "cancel", "Vazgeç"),
+        Binding("ctrl+r", "run", "Koştur"),
+    ]
+
+    def __init__(self, command: spec.Command, vfioctl: list[str],
+                 domains: list[str], prefill: dict[str, str | bool] | None = None,
+                 load_help: bool = True):
+        super().__init__()
+        self.command = command
+        self.vfioctl = vfioctl
+        self.domains = domains
+        self.fields = form.fields(command)
+        self.values: dict[str, str | bool] = {f.key: "" for f in self.fields}
+        self.values.update(prefill or {})
+        self.load_help = load_help
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        yield Static(Text(f"{self.command.name} — {self.command.summary}"),
+                     id="form-title")
+        with VerticalScroll(id="form-fields"):
+            if not self.fields:
+                yield Static(Text("Bu komutun bayrağı yok.", style="dim"),
+                             classes="field")
+            scope = None
+            for f in self.fields:
+                if f.scope != scope:
+                    scope = f.scope
+                    yield Static(Text(" ".join(("vfioctl",) + scope)
+                                      + " seçenekleri"), classes="scope")
+                yield from self.field_widgets(f)
+        yield Static(id="form-problems")
+        yield Static(id="form-preview")
+        with Horizontal(id="form-buttons"):
+            yield Button("Koştur", id="form-run", variant="success")
+            yield Button("Vazgeç", id="form-cancel", variant="error")
+        yield Footer()
+
+    def field_widgets(self, f: form.FormField) -> ComposeResult:
+        value = self.values.get(f.key, "")
+        with Vertical(classes="field"):
+            if f.kind == "switch":
+                yield Checkbox(f.label, value=value is True, id=f.widget_id)
+            else:
+                yield Label(f.label)
+                if f.kind == "domain":
+                    options = [("vfioctl varsayılanı (boş)", "")]
+                    options += [(d, d) for d in self.domains]
+                    options.append(("Başka ad…", OTHER))
+                    known = value == "" or value in self.domains
+                    yield Select(options, value=value if known else OTHER,
+                                 allow_blank=False, id=f.widget_id)
+                    yield Input(value="" if known else str(value),
+                                placeholder="domain adı",
+                                id=f.widget_id + "-other",
+                                classes="" if not known else "hidden")
+                elif f.kind == "pair":
+                    yield Select([("vfioctl varsayılanı", ""),
+                                  (f"açık ({f.option.flags[0]})", "on"),
+                                  (f"kapalı ({f.option.flags[1]})", "off")],
+                                 value=value or "", allow_blank=False,
+                                 id=f.widget_id)
+                else:
+                    yield Input(value=str(value), password=f.kind == "secret",
+                                id=f.widget_id)
+            note = ("maskeli: ps çıktısına düşmez; 0600 geçici dosyaya yazılır, "
+                    "--password-file ile verilir, koşu bitince silinir"
+                    if f.kind == "secret" else "")
+            yield Static(note, classes="help", id=f.widget_id + "-help")
+
+    def on_mount(self) -> None:
+        self.refresh_preview()
+        for widget in self.query("Input, Select, Checkbox"):
+            if widget.display:
+                widget.focus()
+                break
+        if self.load_help:
+            self.fetch_help()
+
+    @work(thread=True, exclusive=True, group="form-help")
+    def fetch_help(self) -> None:
+        texts: dict[str, str] = {}
+        for scope in form.scopes(self.command):
+            try:
+                h = surface.option_help(surface.help_text(self.vfioctl + list(scope)))
+            except Exception:  # display only: no help is a fine answer
+                continue
+            for f in self.fields:
+                if f.scope == scope and f.flag in h and f.kind != "secret":
+                    texts[f.widget_id] = h[f.flag]
+        self.app.call_from_thread(self.show_help, texts)
+
+    def show_help(self, texts: dict[str, str]) -> None:
+        for widget_id, text in texts.items():
+            for w in self.query(f"#{widget_id}-help"):
+                w.update(text)
+
+    # -- state ------------------------------------------------------------
+
+    def field_by_id(self, widget_id: str) -> form.FormField | None:
+        for f in self.fields:
+            if widget_id in (f.widget_id, f.widget_id + "-other"):
+                return f
+        return None
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        f = self.field_by_id(event.input.id or "")
+        if f is None:
+            return
+        if f.kind == "domain":
+            if self.query_one(f"#{f.widget_id}", Select).value == OTHER:
+                self.values[f.key] = event.value
+        else:
+            self.values[f.key] = event.value
+        self.refresh_preview()
+
+    def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
+        f = self.field_by_id(event.checkbox.id or "")
+        if f is not None:
+            self.values[f.key] = event.value
+            self.refresh_preview()
+
+    def on_select_changed(self, event: Select.Changed) -> None:
+        f = self.field_by_id(event.select.id or "")
+        if f is None:
+            return
+        value = "" if event.value is Select.BLANK else str(event.value)
+        if f.kind == "domain":
+            other = self.query_one(f"#{f.widget_id}-other", Input)
+            other.set_class(value != OTHER, "hidden")
+            self.values[f.key] = other.value if value == OTHER else value
+            if value == OTHER:
+                other.focus()
+        else:
+            self.values[f.key] = value
+        self.refresh_preview()
+
+    def argv(self) -> list[str]:
+        return self.vfioctl + form.build_argv(self.command, self.values,
+                                              PASSWORD_FILE_SHOWN)
+
+    def refresh_preview(self) -> None:
+        self.query_one("#form-preview", Static).update(
+            Text(f"$ {shlex.join(self.argv())}", style="bold"))
+        problems = form.problems(self.command, self.values)
+        self.query_one("#form-problems", Static).update(
+            Text("Düzeltin: " + ", ".join(problems)) if problems else "")
+
+    # -- actions ----------------------------------------------------------
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+    def action_run(self) -> None:
+        problems = form.problems(self.command, self.values)
+        if problems:
+            self.notify("Düzeltin: " + ", ".join(problems), severity="error")
+            return
+        self.dismiss((self.command, dict(self.values)))
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "form-run":
+            self.action_run()
+        elif event.button.id == "form-cancel":
+            self.action_cancel()
+
+
+class ConfirmScreen(ModalScreen[bool]):
+    CSS = """
+    ConfirmScreen { align: center middle; }
+    ConfirmScreen #confirm-box { width: 90%; max-width: 120; height: auto;
+        max-height: 90%; border: thick $warning; background: $surface; padding: 1 2; }
+    ConfirmScreen #confirm-title { text-style: bold; color: $warning; }
+    ConfirmScreen #confirm-body { height: auto; max-height: 24; margin: 1 0; }
+    ConfirmScreen #confirm-buttons { height: auto; }
+    ConfirmScreen #confirm-buttons Button { margin-right: 2; }
+    """
+    BINDINGS = [Binding("escape", "no", "Vazgeç")]
+
+    def __init__(self, title: str, body: Text, ask: str):
+        super().__init__()
+        self.title_text = title
+        self.body = body
+        self.ask = ask
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="confirm-box"):
+            yield Static(self.title_text, id="confirm-title")
+            with VerticalScroll(id="confirm-body"):
+                yield Static(self.body)
+            yield Label(self.ask)
+            yield Input(placeholder="EVET", id="confirm-input")
+            with Horizontal(id="confirm-buttons"):
+                yield Button("Onayla", id="confirm-yes", variant="warning")
+                yield Button("Vazgeç", id="confirm-no")
+
+    def on_mount(self) -> None:
+        self.query_one("#confirm-input", Input).focus()
+
+    def action_yes(self) -> None:
+        if self.query_one("#confirm-input", Input).value.strip() != "EVET":
+            self.notify("Onaylamak için EVET yazın", severity="warning")
+            return
+        self.dismiss(True)
+
+    def action_no(self) -> None:
+        self.dismiss(False)
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        self.action_yes()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "confirm-yes":
+            self.action_yes()
+        else:
+            self.action_no()
+
+
+class _Entry(ListItem):
+    def __init__(self, label: str, payload):
+        self.payload = payload
+        super().__init__(Label(label))
+
+
+# (label, command path, prefill on top of the domain)
+MANAGE_ACTIONS: tuple[tuple[str, tuple[str, ...], dict[str, str | bool]], ...] = (
+    ("Durum (domain + ajan)", ("guest", "status"), {}),
+    ("Misafir betiklerini sür (VDD, LG, ekran)", ("guest", "setup"), {}),
+    ("Konsol oturumunu aç (autologon)", ("guest", "autologon"), {}),
+    ("Ekran görüntüsü al", ("guest", "screenshot"), {}),
+    ("Son debloat raporunu oku", ("guest", "debloat"), {}),
+    ("Secure Boot anahtarlarını kur", ("guest", "secureboot"), {}),
+    ("Host SMBIOS kimliğini yaz", ("guest", "smbios"), {}),
+    ("Host SMBIOS kimliğini kaldır", ("guest", "smbios"), {"guest smbios:--off": True}),
+    ("Kurulum ortamını çıkar", ("guest", "eject"), {}),
+    ("Sil (domain + disk + çalışma dizini)", ("guest", "clean"), {}),
+)
+
+HOST_ACTIONS: tuple[tuple[str, tuple[str, ...], dict[str, str | bool]], ...] = (
+    ("Makineyi ölç (doctor)", ("doctor",), {}),
+    ("Kurulumun farkını göster (install --check)", ("install",), {"install:--check": True}),
+    ("Host tarafını kur (install)", ("install",), {}),
+    ("Kurulanı geri al (uninstall)", ("uninstall",), {}),
+)
+
+
+class ActionsScreen(Screen):
+    CSS = """
+    ActionsScreen #actions-title { padding: 0 1; text-style: bold; background: $boost; width: 100%; }
+    ActionsScreen #domain-list { width: 32; border-right: solid $panel; }
+    ActionsScreen #domain-hint, ActionsScreen #actions-hint { padding: 0 1; color: $text-muted; }
+    """
+    BINDINGS = [Binding("escape", "cancel", "Geri")]
+
+    def __init__(self, title: str, actions, vfioctl: list[str],
+                 domains: list[str] | None, load_help: bool = True):
+        """domains=None: no domain picker (host actions)."""
+        super().__init__()
+        self.title_text = title
+        self.actions = actions
+        self.vfioctl = vfioctl
+        self.domains = domains
+        self.load_help = load_help
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        yield Static(self.title_text, id="actions-title")
+        with Horizontal():
+            if self.domains is not None:
+                with Vertical(id="domain-list"):
+                    yield Static("Misafir", id="domain-hint")
+                    yield ListView(*(_Entry(d, d) for d in self.domains),
+                                   id="domains")
+            with Vertical():
+                yield Static("Enter: formu aç · her koşudan önce tam komut "
+                             "gösterilir · Esc: geri", id="actions-hint")
+                yield ListView(*(_Entry(label, (path, prefill))
+                                 for label, path, prefill in self.actions),
+                               id="actions")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        if self.domains is not None and not self.domains:
+            self.query_one("#domain-hint", Static).update(
+                "Tanımlı misafir yok — formda ad yazılabilir")
+        target = "#domains" if self.domains else "#actions"
+        self.query_one(target, ListView).focus()
+
+    @property
+    def domain(self) -> str:
+        if not self.domains:
+            return ""
+        item = self.query_one("#domains", ListView).highlighted_child
+        return item.payload if isinstance(item, _Entry) else ""
+
+    def on_list_view_selected(self, event: ListView.Selected) -> None:
+        event.stop()
+        if event.list_view.id == "domains":
+            self.query_one("#actions", ListView).focus()
+            return
+        path, extra = event.item.payload
+        prefill: dict[str, str | bool] = {}
+        if self.domain:
+            prefill["guest:--name"] = self.domain
+        prefill.update(extra)
+        self.app.push_screen(
+            FormScreen(spec.command(*path), self.vfioctl, self.domains or [],
+                       prefill, load_help=self.load_help),
+            self.form_done)
+
+    def form_done(self, result) -> None:
+        if result is not None:
+            self.dismiss(result)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)

@@ -3,9 +3,15 @@
 Tabs: Menü (tasks, the default face), Komutlar (every command; the expert
 view), Koşu (the live output of whatever runs), Geçmiş.
 
-F1 scope: the menu's "Windows kur (qcow2)" wizard runs; in Komutlar only the
-flagless read-only commands run, the rest wait for F2's forms and two-step
-confirmation. Before anything runs, the exact command line is on screen.
+Every command has a form (Enter in Komutlar); `r` runs a flagless read-only
+command as is. Menu tasks open the wizard or an actions screen whose items
+open the same forms. Before anything runs, the exact command line is on
+screen.
+
+Every run goes through request_run(): first the TUI's own confirmation for
+the commands that delete with no gate of their own, then the run; if vfioctl
+refused at one of its gates, its output goes into a dialog and an EVET re-runs
+with the gate's flag (gates.py has what was read about each gate).
 """
 
 from __future__ import annotations
@@ -25,10 +31,17 @@ from textual.widgets import (
     TabbedContent, TabPane,
 )
 
-from . import secret, spec, wizard
+from . import domains, form, gates, secret, spec, wizard
 from .history import History, redact
 from .runner import Run
+from .screens import (
+    HOST_ACTIONS, MANAGE_ACTIONS, ActionsScreen, ConfirmScreen, FormScreen,
+)
 from .wizard_screen import WizardScreen
+
+# Builds the vfioctl arguments (no prefix) for a given password file path, or
+# for None when only the shape matters (confirmations, gate detection).
+TailBuilder = Callable[[str | None], list[str]]
 
 ENV_VFIOCTL = "VFIOCTL_TUI_VFIOCTL"
 
@@ -41,19 +54,16 @@ def vfioctl_argv() -> list[str]:
 class CommandItem(ListItem):
     def __init__(self, command: spec.Command):
         self.command = command
-        label = command.name if command.read_only else f"{command.name}  ·F2"
-        super().__init__(Label(label))
-        if not command.read_only:
-            self.add_class("pending")
+        super().__init__(Label(command.name))
 
 
 # (id, label, phase it arrives in; None = available now)
 TASKS: tuple[tuple[str, str, str | None], ...] = (
     ("windows-qcow2", "Windows kur — qcow2 disk imajına", None),
     ("windows-nvme", "Windows kur — NVMe diske", "F4"),
-    ("manage", "Misafiri yönet", "F2"),
+    ("manage", "Misafiri yönet", None),
     ("devices", "Cihazı misafire ver / geri al (USB, NVMe, kart)", "F3"),
-    ("host", "Host kurulumu", "F2"),
+    ("host", "Host kurulumu", None),
     ("acceptance", "Kabul testi", "F4"),
 )
 
@@ -73,7 +83,7 @@ class VfioctlTUI(App):
     #task-list { height: auto; max-height: 100%; }
     #menu-hint { padding: 1; color: $text-muted; }
     #command-list { width: 30; border-right: solid $panel; }
-    CommandItem.pending Label, TaskItem.pending Label { color: $text-muted; }
+    TaskItem.pending Label { color: $text-muted; }
     #preview { height: auto; padding: 0 1; background: $boost; }
     #summary { height: auto; padding: 0 1; color: $text-muted; }
     #run-line { height: auto; padding: 0 1; background: $boost; }
@@ -87,9 +97,10 @@ class VfioctlTUI(App):
         Binding("q", "quit", "Çık"),
     ]
 
-    def __init__(self, history: History | None = None):
+    def __init__(self, history: History | None = None, load_help: bool = True):
         super().__init__()
         self.history = history or History()
+        self.load_help = load_help  # off in tests: forms read vfioctl --help
         self._run: Run | None = None
         self._busy = False
         self._stop_sent = False
@@ -157,9 +168,9 @@ class VfioctlTUI(App):
             return
         line = shlex.join(redact(self.argv_for(command)))
         self.query_one("#preview", Static).update(Text(f"$ {line}", style="bold"))
-        note = command.summary
-        if not command.read_only:
-            note += " — formu F2'de gelecek; şimdilik koşmaz"
+        note = command.summary + "\n\nEnter: formu aç (her bayrak)"
+        if command.read_only:
+            note += " · r: bayraksız koştur"
         self.query_one("#summary", Static).update(Text(note))
 
     def on_list_view_highlighted(self, event: ListView.Highlighted) -> None:
@@ -169,8 +180,24 @@ class VfioctlTUI(App):
     def on_list_view_selected(self, event: ListView.Selected) -> None:
         if isinstance(event.item, TaskItem):
             self.open_task(event.item)
-        else:
-            self.action_run()
+        elif isinstance(event.item, CommandItem):
+            self.open_form(event.item.command)
+
+    def open_form(self, command: spec.Command,
+                  prefill: dict[str, str | bool] | None = None) -> None:
+        if self._busy:
+            self.notify("Bir komut zaten koşuyor", severity="warning")
+            return
+        self.push_screen(FormScreen(command, vfioctl_argv(), domains.list_domains(),
+                                    prefill, load_help=self.load_help),
+                         self.form_done)
+
+    def form_done(self, result: tuple[spec.Command, dict] | None) -> None:
+        if result is None:
+            return
+        command, values = result
+        self.request_run(lambda pw: form.build_argv(command, values, pw),
+                         form.secret_value(command, values))
 
     # -- menu tasks -------------------------------------------------------
 
@@ -183,15 +210,76 @@ class VfioctlTUI(App):
             return
         if item.task_id == "windows-qcow2":
             self.push_screen(WizardScreen(vfioctl_argv()), self.wizard_done)
+        elif item.task_id == "manage":
+            self.push_screen(ActionsScreen(
+                "Misafiri yönet — önce misafiri, sonra işi seçin",
+                MANAGE_ACTIONS, vfioctl_argv(), domains.list_domains(),
+                load_help=self.load_help), self.form_done)
+        elif item.task_id == "host":
+            self.push_screen(ActionsScreen(
+                "Host kurulumu", HOST_ACTIONS, vfioctl_argv(), None,
+                load_help=self.load_help), self.form_done)
 
     def wizard_done(self, result: tuple[dict, str] | None) -> None:
         if result is None:
             return
         values, password = result
-        pw_file = secret.write_password(password)
-        argv = vfioctl_argv() + wizard.build_argv(values, str(pw_file))
+        self.request_run(lambda pw: wizard.build_argv(values, pw), password)
+
+    # -- the one way anything runs ---------------------------------------
+
+    def request_run(self, make_tail: TailBuilder, password: str = "",
+                    confirmed: bool = False) -> None:
+        """Own confirmation (if the command needs one), then run."""
+        if self._busy:
+            self.notify("Bir komut zaten koşuyor", severity="warning")
+            return
+        tail = make_tail(None)
+        warning = None if confirmed else gates.own_confirmation(tail)
+        if warning is None:
+            self.start_run(make_tail, password)
+            return
+        body = Text()
+        body.append(warning + "\n\n")
+        body.append("$ " + shlex.join(redact(vfioctl_argv() + tail)), style="bold")
+
+        def answered(yes: bool | None) -> None:
+            if yes:
+                self.start_run(make_tail, password)
+        self.push_screen(ConfirmScreen("Bu komut geri alınamaz", body,
+                                       "Devam etmek için EVET yazın:"), answered)
+
+    def start_run(self, make_tail: TailBuilder, password: str) -> None:
+        pw_file = secret.write_password(password) if password else None
+        argv = vfioctl_argv() + make_tail(str(pw_file) if pw_file else None)
         self._busy = True
-        self.execute(argv, cleanup=lambda: secret.remove(pw_file))
+        self.execute(argv, cleanup=(lambda: secret.remove(pw_file)) if pw_file else None,
+                     on_done=lambda rc, lines: self.after_run(make_tail, password, rc, lines))
+
+    def after_run(self, make_tail: TailBuilder, password: str, rc: int | None,
+                  lines: list[str]) -> None:
+        """If vfioctl refused at a gate: show its words, re-run on EVET."""
+        tail = make_tail(None)
+        command = gates.command_of(tail)
+        flag = gates.refusal(command, tail, rc, lines)
+        if flag is None or command is None:
+            return
+        body = Text()
+        body.append("vfioctl'in kendi çıktısı:\n\n", style="bold")
+        for line in lines[-30:]:
+            body.append_text(Text.from_ansi(line))
+            body.append("\n")
+        if command.path in gates.PLAIN_VT_GATES:
+            body.append("\n" + gates.own_tty() + "\n", style="yellow")
+        body.append(f"\nOnaylarsanız aynı komut {flag} ile yeniden koşar.",
+                    style="bold")
+
+        def answered(yes: bool | None) -> None:
+            if yes:
+                self.request_run(lambda pw: make_tail(pw) + [flag], password,
+                                 confirmed=True)
+        self.push_screen(ConfirmScreen(f"vfioctl onay istiyor ({flag})", body,
+                                       "Onaylamak için EVET yazın:"), answered)
 
     def set_status(self, text: str, style: str = "") -> None:
         self.query_one("#status", Static).update(Text(text, style=style))
@@ -212,11 +300,10 @@ class VfioctlTUI(App):
             self.notify("Bir komut zaten koşuyor", severity="warning")
             return
         if not command.read_only:
-            self.notify("Bu komutun formu F2'de gelecek; şimdilik yalnız okuma "
-                        "komutları koşar.", severity="warning")
+            self.notify("Bu komut bayraksız doğrudan koşmaz; Enter ile formunu "
+                        "açın.", severity="warning")
             return
-        self._busy = True
-        self.execute(self.argv_for(command))
+        self.request_run(lambda pw: list(command.path))
 
     def action_stop(self) -> None:
         if self._run is None:
@@ -230,7 +317,9 @@ class VfioctlTUI(App):
 
     @work(exclusive=True, group="run")
     async def execute(self, argv: list[str],
-                      cleanup: Callable[[], None] | None = None) -> None:
+                      cleanup: Callable[[], None] | None = None,
+                      on_done: Callable[[int | None, list[str]], None] | None = None,
+                      ) -> None:
         self.query_one(TabbedContent).active = "tab-run"
         log = self.query_one("#output", RichLog)
         log.clear()
@@ -240,6 +329,7 @@ class VfioctlTUI(App):
         record = self.history.begin(argv)
         run = Run(argv)
         rc: int | None = None
+        output: list[str] = []
         try:
             try:
                 await run.start()
@@ -252,6 +342,7 @@ class VfioctlTUI(App):
             async for line in run.lines():
                 log.write(Text.from_ansi(line))
                 record.write(line)
+                output.append(line)
             rc = await run.wait()
             self.set_status(f"bitti — rc={rc}", "green" if rc == 0 else "red")
         finally:
@@ -264,6 +355,8 @@ class VfioctlTUI(App):
             self._busy = False
             self._stop_sent = False
             self.refresh_history()
+        if on_done is not None:
+            on_done(rc, output)
 
     # -- history ----------------------------------------------------------
 

@@ -5,6 +5,11 @@ import time
 
 args = " ".join(sys.argv[1:])
 print(f"fake vfioctl: {args}")
+if "secureboot" in sys.argv and "--yes" not in sys.argv:
+    # The shape of vfioctl's refusal without a tty (guest/build.py).
+    print("UYARI: sahte BitLocker uyarısı")
+    print(f"onay sorulacak bir terminal yok. Bilerek isteniyorsa: vfioctl {args} --yes")
+    sys.exit(1)
 if "--password-file" in sys.argv:
     # Proves the file exists, and holds the password, while vfioctl runs.
     path = sys.argv[sys.argv.index("--password-file") + 1]

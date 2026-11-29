@@ -57,6 +57,45 @@ def subcommands(help_text: str) -> list[str]:
     return m.group(1).split(",") if m else []
 
 
+_OPT_HEAD = re.compile(r"^  (-\S.*?)(?:\s{2,}(.*))?$")
+
+
+def option_help(help_text: str) -> dict[str, str]:
+    """flag -> its line from the `options:` section, for display only.
+
+    Best effort by design: a flag this misses simply shows no explanation.
+    Nothing is decided from this text, unlike parse_usage().
+    """
+    out: dict[str, str] = {}
+    start = help_text.find("\noptions:\n")
+    if start < 0:
+        return out
+    current: list[str] = []
+    text: list[str] = []
+
+    def flush() -> None:
+        if current and text:
+            for flag in current:
+                out[flag] = " ".join(text)
+
+    for line in help_text[start + len("\noptions:\n"):].splitlines():
+        if not line.strip():
+            break
+        m = _OPT_HEAD.match(line)
+        if m:
+            flush()
+            current = _FLAG.findall(m.group(1))
+            text = [m.group(2).strip()] if m.group(2) else []
+        elif line.startswith("   "):
+            text.append(line.strip())
+    flush()
+    return out
+
+
+def help_text(argv: list[str]) -> str:
+    return _help(argv)
+
+
 def _help(argv: list[str]) -> str:
     out = subprocess.run(
         argv + ["--help"], capture_output=True, text=True, timeout=30,
