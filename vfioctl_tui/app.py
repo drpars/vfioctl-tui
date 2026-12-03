@@ -17,12 +17,18 @@ Flows (flows.py: Kabul testi, Kartlı oturum) chain such runs: each step runs
 only after the previous one returned 0, and the flow is saved before every
 step, so "Kaldığı yerden sür" at the top of the menu picks it up -- on a plain
 VT, where a card step is allowed to run at all.
+
+What the TUI reads from vfioctl is JSON only (vfjson.py): the command table at
+start (`vfioctl schema`), the summary above the menu (`doctor --json`, `guest
+status --json`, re-read after every run) and the pick lists. The one text
+still read is a gate's refusal hint (gates.py): vfioctl has no JSON for it.
 """
 
 from __future__ import annotations
 
 import os
 import shlex
+import sys
 from collections.abc import Callable
 from pathlib import Path
 
@@ -36,14 +42,14 @@ from textual.widgets import (
     TabbedContent, TabPane,
 )
 
-from . import domains, flows, form, gates, secret, spec, wizard
+from . import dashboard, domains, flows, form, gates, secret, spec, vfjson, wizard
 from .history import History, redact
 from .runner import Run
 from .screens import (
     DEVICE_ACTIONS, HOST_ACTIONS, MANAGE_ACTIONS, ActionsScreen, ConfirmScreen,
     FlowScreen, FormScreen, NoticeScreen, ResumeScreen,
 )
-from .wizard_screen import WizardScreen
+from .wizard_screen import Choices, WizardScreen, read_choices
 
 # Builds the vfioctl arguments (no prefix) for a given password file path, or
 # for None when only the shape matters (confirmations, gate detection).
@@ -97,6 +103,7 @@ class TaskItem(ListItem):
 class VfioctlTUI(App):
     TITLE = "vfioctl-tui"
     CSS = """
+    #dashboard { height: auto; padding: 0 1 1 1; border-bottom: solid $panel; }
     #task-list { height: auto; max-height: 100%; }
     #menu-hint { padding: 1; color: $text-muted; }
     #command-list { width: 30; border-right: solid $panel; }
@@ -123,10 +130,13 @@ class VfioctlTUI(App):
         Binding("q", "quit", "Çık"),
     ]
 
-    def __init__(self, history: History | None = None, load_help: bool = True):
+    def __init__(self, history: History | None = None):
+        """Reads `vfioctl schema` first: without it there is no form to show,
+        so a vfioctl that cannot answer (older than r118, not installed)
+        raises vfjson.ReadError / spec.SchemaError here, before any screen."""
+        spec.use(vfjson.schema(vfioctl_argv()))
         super().__init__()
         self.history = history or History()
-        self.load_help = load_help  # off in tests: forms read vfioctl --help
         self._run: Run | None = None
         self._busy = False
         self._stop_sent = False
@@ -138,6 +148,7 @@ class VfioctlTUI(App):
         yield Header()
         with TabbedContent(initial="tab-menu"):
             with TabPane("Menü", id="tab-menu"):
+                yield Static(Text("durum okunuyor…", style="dim"), id="dashboard")
                 yield ListView(*(TaskItem(*t) for t in TASKS), id="task-list")
                 yield Static(Text(
                     "Enter: seç · Her görev koşmadan önce tam komutu gösterir. "
@@ -170,7 +181,32 @@ class VfioctlTUI(App):
         self.refresh_history()
         self.show_command(self.selected)
         self.refresh_resume()
+        self.refresh_dashboard()
         self.query_one("#task-list", ListView).focus()
+
+    # -- the summary above the menu (D2, D4) ------------------------------
+
+    @work(thread=True, exclusive=True, group="dashboard")
+    def refresh_dashboard(self) -> None:
+        vfioctl = vfioctl_argv()
+        try:
+            text = dashboard.machine_lines(vfjson.doctor(vfioctl))
+        except vfjson.ReadError as exc:
+            text = dashboard.machine_lines(None, str(exc))
+        for name in domains.list_domains():
+            text.append("\n")
+            try:
+                text.append_text(dashboard.guest_line(vfjson.status(vfioctl, name), name))
+            except vfjson.ReadError as exc:
+                text.append_text(dashboard.guest_line(None, name, str(exc)))
+        try:
+            self.call_from_thread(self.show_dashboard, text)
+        except RuntimeError:
+            pass   # the app closed while vfioctl was answering
+
+    def show_dashboard(self, text: Text) -> None:
+        for w in self.query("#dashboard").results(Static):
+            w.update(text)
 
     def on_tabbed_content_tab_activated(self, event: TabbedContent.TabActivated) -> None:
         self.refresh_bindings()
@@ -223,7 +259,7 @@ class VfioctlTUI(App):
             self.notify("Bir komut zaten koşuyor", severity="warning")
             return
         self.push_screen(FormScreen(command, vfioctl_argv(), domains.list_domains(),
-                                    prefill, load_help=self.load_help),
+                                    prefill),
                          self.form_done)
 
     def form_done(self, result: tuple[spec.Command, dict] | None) -> None:
@@ -247,24 +283,32 @@ class VfioctlTUI(App):
         elif item.task_id in flows.FLOWS:
             self.open_flow(flows.FLOWS[item.task_id])
         elif item.task_id in WIZARD_TASKS:
-            mode = WIZARD_TASKS[item.task_id]
-            self.push_screen(WizardScreen(vfioctl_argv(), mode=mode),
-                             lambda result: self.wizard_done(result, mode))
+            self.notify("Seçim listeleri okunuyor (vfioctl doctor / inventory)…")
+            self.open_wizard(WIZARD_TASKS[item.task_id])
         elif item.task_id == "manage":
             self.push_screen(ActionsScreen(
                 "Misafiri yönet — önce misafiri, sonra işi seçin",
-                MANAGE_ACTIONS, vfioctl_argv(), domains.list_domains(),
-                load_help=self.load_help), self.form_done)
+                MANAGE_ACTIONS, vfioctl_argv(), domains.list_domains()),
+                self.form_done)
         elif item.task_id == "devices":
             self.push_screen(ActionsScreen(
                 "Cihazı misafire ver / geri al — önce misafiri, sonra işi seçin "
                 "(USB: koşan misafir · NVMe ve kart: kapalı misafir)",
-                DEVICE_ACTIONS, vfioctl_argv(), domains.list_domains(),
-                load_help=self.load_help), self.form_done)
+                DEVICE_ACTIONS, vfioctl_argv(), domains.list_domains()),
+                self.form_done)
         elif item.task_id == "host":
             self.push_screen(ActionsScreen(
-                "Host kurulumu", HOST_ACTIONS, vfioctl_argv(), None,
-                load_help=self.load_help), self.form_done)
+                "Host kurulumu", HOST_ACTIONS, vfioctl_argv(), None),
+                self.form_done)
+
+    @work(thread=True, exclusive=True, group="wizard-choices")
+    def open_wizard(self, mode: wizard.Mode) -> None:
+        choices = read_choices(vfioctl_argv(), mode)
+        self.call_from_thread(self.push_wizard, mode, choices)
+
+    def push_wizard(self, mode: wizard.Mode, choices: Choices) -> None:
+        self.push_screen(WizardScreen(vfioctl_argv(), mode=mode, choices=choices),
+                         lambda result: self.wizard_done(result, mode))
 
     def wizard_done(self, result: tuple[dict, str] | None,
                     mode: wizard.Mode = wizard.QCOW2) -> None:
@@ -302,7 +346,7 @@ class VfioctlTUI(App):
                     _, values = result
                     self.run_flow(flows.FlowState(flow.id, domain, values))
             self.push_screen(FormScreen(command, vfioctl_argv(), domains.list_domains(),
-                                        prefill, load_help=self.load_help), filled)
+                                        prefill), filled)
         self.push_screen(FlowScreen(flow, vfioctl_argv(), domains.list_domains()), picked)
 
     def open_resume(self) -> None:
@@ -489,6 +533,7 @@ class VfioctlTUI(App):
             self._busy = False
             self._stop_sent = False
             self.refresh_history()
+            self.refresh_dashboard()   # the run may have changed what it shows
         if on_done is not None:
             # After this worker ends, not inside it: on_done may start the next
             # run (a flow step, a gate's re-run), and execute() is exclusive in
@@ -529,7 +574,13 @@ class VfioctlTUI(App):
 
 
 def main() -> None:
-    VfioctlTUI().run()
+    try:
+        app = VfioctlTUI()
+    except (vfjson.ReadError, spec.SchemaError) as exc:
+        sys.exit(f"vfioctl-tui: vfioctl'in komut ağacı okunamadı — {exc}\n"
+                 "vfioctl r118 ya da sonrası gerekir (`vfioctl schema`); "
+                 f"çağrılış {ENV_VFIOCTL} ile değişir.")
+    app.run()
 
 
 if __name__ == "__main__":

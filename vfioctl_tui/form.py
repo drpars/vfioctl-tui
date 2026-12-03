@@ -3,16 +3,18 @@
 No Textual here, so the mapping is testable on its own. A command's form has
 one field per option of every parser on the way to it: the root (`--profile`),
 the `guest` namespace (`--name`, `--disk`) for guest commands, and the command
-itself. Nothing is hand-listed, so a flag added to spec.py -- which the
-completeness test keeps equal to the installed vfioctl -- appears in the form
-without anyone touching this file.
+itself. Nothing is hand-listed, so a flag vfioctl gains -- spec.py is read
+from `vfioctl schema` at start -- appears in the form without anyone touching
+this file.
 
-The one hand-written choice is the field *kind*, decided by rules, not per
-flag: a domain name gets a picker, `--password` a masked input that becomes
-`--password-file` at run time (secret.py), a `--x/--no-x` pair a three-way
-select, any other flag with a value a text input, the rest a checkbox. Labels
-are the flags themselves; the explanation next to each is vfioctl's own
---help line, read live (surface.option_help), so the TUI keeps no copy of it.
+The field *kind* is decided by rules over the schema, not per flag: a domain
+name (schema type `domain_name`, or selftest's --domain) gets a picker,
+`--password` a masked input that becomes `--password-file` at run time
+(secret.py), a `--x/--no-x` pair a three-way select, a flag with `choices` a
+select of them, an `int` an integer input, any other flag with a value a text
+input, the rest a checkbox. Labels are the flags themselves; the explanation
+next to each is vfioctl's own help line from the schema, so the TUI keeps no
+copy of it.
 
 Empty fields send nothing: what runs is exactly what the preview shows, and
 vfioctl's own validation has the last word.
@@ -27,15 +29,16 @@ from . import spec
 
 SECRET_FLAG = "--password"
 PASSWORD_FILE_FLAG = "--password-file"
-# Flags whose value is a libvirt domain name.
-DOMAIN_FLAGS = {(("guest",), "--name"), (("selftest",), "--domain")}
+# A domain name the schema types as plain `str` (guest's --name is typed
+# `domain_name` and needs no entry here).
+DOMAIN_FLAGS = {(("selftest",), "--domain")}
 
 
 @dataclass(frozen=True)
 class FormField:
     scope: tuple[str, ...]
     option: spec.Option
-    kind: str  # text | switch | pair | secret | domain
+    kind: str  # text | int | choice | switch | pair | secret | domain
 
     @property
     def flag(self) -> str:
@@ -66,13 +69,30 @@ def scopes(command: spec.Command) -> list[tuple[str, ...]]:
 
 
 def _kind(scope: tuple[str, ...], o: spec.Option) -> str:
-    if (scope, o.flags[0]) in DOMAIN_FLAGS:
+    if o.type == "domain_name" or (scope, o.flags[0]) in DOMAIN_FLAGS:
         return "domain"
     if o.flags[0] == SECRET_FLAG:
         return "secret"
     if o.is_pair:
         return "pair"
-    return "text" if o.takes_value else "switch"
+    if not o.takes_value:
+        return "switch"
+    if o.choices:
+        return "choice"
+    return "int" if o.type == "int" else "text"
+
+
+def help_line(f: FormField) -> str:
+    """What the form says under a field: vfioctl's own help and default."""
+    if f.kind == "secret":
+        return ("maskeli: ps çıktısına düşmez; 0600 geçici dosyaya yazılır, "
+                "--password-file ile verilir, koşu bitince silinir")
+    parts = [f.option.help or ""]
+    if f.option.shown_default:
+        parts.append(f"(boş: {f.option.shown_default})")
+    if f.option.hidden:
+        parts.append("(vfioctl --help'te gizli)")
+    return " ".join(p for p in parts if p)
 
 
 def fields(command: spec.Command) -> list[FormField]:

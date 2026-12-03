@@ -83,8 +83,7 @@ class FlowApp(unittest.IsolatedAsyncioTestCase):
             self.addCleanup(p.stop)
 
     def app(self):
-        return VfioctlTUI(history=History(Path(self.tmp.name) / "state"),
-                          load_help=False)
+        return VfioctlTUI(history=History(Path(self.tmp.name) / "state"))
 
     def session(self, inside: bool):
         return mock.patch("vfioctl_tui.gates.in_session_terminal", return_value=inside)

@@ -10,13 +10,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from textual.widgets import Checkbox, Input, RichLog, Static
+from textual.widgets import Checkbox, Input, RichLog, Select, Static
 
 from vfioctl_tui import spec, wizard
 from vfioctl_tui.app import ENV_VFIOCTL, VfioctlTUI
 from vfioctl_tui.history import History
 from vfioctl_tui.screens import ConfirmScreen
-from vfioctl_tui.wizard_screen import PASSWORD_FILE_SHOWN, WizardScreen
+from vfioctl_tui.wizard_screen import OTHER, PASSWORD_FILE_SHOWN, WizardScreen
 
 FAKE = [sys.executable, str(Path(__file__).with_name("fake_vfioctl.py"))]
 
@@ -105,6 +105,27 @@ class Argv(unittest.TestCase):
         self.assertIn("Parolalar aynı değil",
                       wizard.missing(self.values(**{wizard.PASSWORD_AGAIN: "y"})))
 
+    def test_name_is_vfioctls_domain_name(self):
+        for bad in ("", ".", "..", "a/b"):
+            self.assertTrue(wizard.missing(self.values(**{"--name": bad})), bad)
+        self.assertEqual(wizard.missing(self.values(**{"--name": "win-2"})), [])
+
+    def test_memory_range_from_doctor(self):
+        limits = {"memory_mib": {"min": 4096, "max": 23710}}
+        self.assertEqual(wizard.missing(self.values(), limits=limits), [])
+        for bad in ("4000", "23711"):
+            self.assertTrue(wizard.missing(self.values(**{"--memory": bad}),
+                                           limits=limits), bad)
+        # Unknown limits: no opinion, vfioctl answers.
+        self.assertEqual(wizard.missing(self.values(**{"--memory": "1"})), [])
+
+    def test_disk_is_advanced_since_d6(self):
+        # vfioctl d6c5cec: the image follows --name, so an empty --disk is
+        # right and the field left the first step.
+        self.assertNotIn("--disk", wizard.stepped_keys(wizard.QCOW2))
+        self.assertIn("--disk", [f.key for f in wizard.advanced_fields(wizard.QCOW2)])
+        self.assertNotIn("--disk", wizard.build_argv(self.values(), None))
+
     def test_nvme_sends_the_controller_and_no_image(self):
         v = wizard.initial_values(wizard.NVME)
         v.update({"--user": "drpars", wizard.PASSWORD: "x", wizard.PASSWORD_AGAIN: "x"})
@@ -121,7 +142,7 @@ class Argv(unittest.TestCase):
 
     def test_adopt_sends_adopt_and_nothing_of_an_install(self):
         v = wizard.initial_values(wizard.ADOPT)
-        self.assertEqual(wizard.missing(v, wizard.ADOPT), ["NVMe denetleyicisinin PCI adresi"])
+        self.assertEqual(wizard.missing(v, wizard.ADOPT), ["NVMe denetleyicisi"])
         v["--system-nvme"] = "0000:03:00.0"
         self.assertEqual(wizard.missing(v, wizard.ADOPT), [])  # no user, no password
         argv = wizard.build_argv(v, "/run/pw", wizard.ADOPT)
@@ -150,7 +171,7 @@ class Screen(unittest.IsolatedAsyncioTestCase):
         with mock.patch("vfioctl_tui.wizard_screen.find_isos", return_value=[]):
             async with app.run_test(size=(120, 50)) as pilot:
                 await pilot.press("enter")          # first menu task: Windows kur qcow2
-                await pilot.pause()
+                await self.settle(app, pilot)
                 screen = app.screen
                 self.assertIsInstance(screen, WizardScreen)
 
@@ -216,9 +237,51 @@ class Screen(unittest.IsolatedAsyncioTestCase):
         menu = app.query_one("#task-list")
         menu.index = [i.task_id for i in menu.children].index(task_id)
         await pilot.press("enter")
-        await pilot.pause()
+        await self.settle(app, pilot)
         self.assertIsInstance(app.screen, WizardScreen)
         return app.screen
+
+    async def test_pick_lists_come_from_vfioctl(self):
+        """vCPU steps and memory range: doctor --json; NVMe: inventory --json;
+        editions: guest images --json once an ISO is picked."""
+        iso = Path(self.tmp.name) / "win.iso"
+        iso.write_bytes(b"")
+        app = VfioctlTUI(history=History(Path(self.tmp.name) / "state"))
+        with mock.patch("vfioctl_tui.wizard_screen.find_isos", return_value=[iso]):
+            async with app.run_test(size=(120, 50)) as pilot:
+                screen = await self.open_task(app, pilot, "windows-nvme")
+                vcpu = screen.query_one("#f-vcpu", Select)
+                self.assertEqual([v for _, v in vcpu._options][:-1],
+                                 [str(n) for n in range(2, 17, 2)])
+                self.assertEqual(vcpu.value, "8")
+                nvme = screen.query_one("#f-system-nvme", Select)
+                self.assertEqual([v for _, v in nvme._options],
+                                 ["", "0000:02:00.0", OTHER])
+                # The drive to wipe is never pre-picked.
+                self.assertEqual(screen.values["--system-nvme"], "")
+                self.assertIn("NVMe denetleyicisi", wizard.missing(screen.values,
+                                                                   wizard.NVME))
+                nvme.value = "0000:02:00.0"
+                await pilot.pause()
+                self.assertEqual(screen.values["--system-nvme"], "0000:02:00.0")
+                help_text = str(screen.query_one("#f-system-nvme-help", Static).render())
+                self.assertIn("0000:05:00.0", help_text)       # refused, said why
+
+                screen.query_one("#f-memory", Input).value = "99999"
+                await pilot.pause()
+                self.assertIn("23710", str(screen.query_one("#wizard-problems",
+                                                            Static).render()))
+
+                image = screen.query_one("#f-image-name", Select)
+                screen.query_one("#f-win-iso", Select).value = str(iso)
+                await self.settle(app, pilot)
+                self.assertEqual([v for _, v in image._options],
+                                 ["Windows 11 Home", "Windows 11 Pro", OTHER])
+                self.assertEqual(image.value, "Windows 11 Pro")
+                self.assertIn("--image-name 'Windows 11 Pro'", screen.command_line())
+                image.value = "Windows 11 Home"
+                await pilot.pause()
+                self.assertIn("--image-name 'Windows 11 Home'", screen.command_line())
 
     async def test_nvme_wizard_through_both_build_gates(self):
         """Wipe gate, then (--force over a domain on another drive) the
@@ -232,12 +295,13 @@ class Screen(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(screen.query("#f-disk")), 0)
                 self.assertEqual(len(screen.query("#f-size")), 0)
                 for wid, value in (("#f-name", "w-sys"),
-                                   ("#f-system-nvme", "0000:03:00.0"),
                                    ("#f-user", "drpars"),
                                    ("#f-password", "gizli parola"),
                                    ("#f-password-again", "gizli parola")):
                     screen.query_one(wid, Input).value = value
+                screen.query_one("#f-system-nvme", Select).value = "0000:02:00.0"
                 screen.query_one("#f-force", Checkbox).value = True
+                await pilot.pause()
                 for _ in wizard.all_steps(wizard.NVME):
                     screen.action_next()
                 await pilot.pause()
@@ -271,7 +335,12 @@ class Screen(unittest.IsolatedAsyncioTestCase):
             async with app.run_test(size=(120, 50)) as pilot:
                 screen = await self.open_task(app, pilot, "windows-adopt")
                 self.assertEqual(len(screen.query("#f-password")), 0)
-                screen.query_one("#f-system-nvme", Input).value = "0000:03:00.0"
+                # Typed past the list: "Başka…" opens a text field.
+                screen.query_one("#f-system-nvme", Select).value = OTHER
+                await pilot.pause()
+                screen.query_one("#f-system-nvme-other", Input).value = "0000:03:00.0"
+                await pilot.pause()
+                self.assertIn("--system-nvme 0000:03:00.0", screen.command_line())
                 for _ in wizard.all_steps(wizard.ADOPT):
                     screen.action_next()
                 await pilot.pause()
@@ -292,7 +361,7 @@ class Screen(unittest.IsolatedAsyncioTestCase):
         with mock.patch("vfioctl_tui.wizard_screen.find_isos", return_value=[]):
             async with app.run_test(size=(120, 50)) as pilot:
                 await pilot.press("enter")
-                await pilot.pause()
+                await self.settle(app, pilot)
                 screen = app.screen
                 for _ in wizard.all_steps():
                     screen.action_next()

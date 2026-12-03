@@ -28,6 +28,12 @@ What the wizard sends is exactly what the summary shows. Main-step fields are
 pre-filled with the values the 112th vfioctl session used, and those values
 are *sent*, not assumed: the TUI never relies on a default it cannot see.
 Advanced fields start empty, and an empty field sends nothing.
+
+Pick lists come from vfioctl's JSON, read by the screen before it opens
+(wizard_screen.Choices): the vCPU steps and the memory range from `doctor
+--json` (guest_limits, D2), the NVMe controllers from `inventory --json` (D3),
+the Windows editions from `guest images --json` once an ISO is picked (D5).
+A field whose list could not be read falls back to typing.
 """
 
 from __future__ import annotations
@@ -49,7 +55,7 @@ PASSWORD_AGAIN = "password-again"
 class Field:
     key: str            # the long flag (or a pseudo key)
     label: str
-    kind: str           # text | int | switch | pair | iso | secret
+    kind: str           # text | int | switch | pair | iso | secret | pick
     scope: tuple[str, ...] = BUILD
     initial: str | bool = ""
     help: str = ""
@@ -86,24 +92,25 @@ class Mode:
 # -- fields shared by the modes ----------------------------------------------
 
 NAME = Field("--name", "Misafirin adı (libvirt domain)", "text", GUEST,
-             "win11-test", "Aynı ad tanımlıysa vfioctl reddeder; "
+             "win11-test", "Disk imajı adı izler: ~/.images/<ad>.qcow2 (başka "
+             "yol: Gelişmiş'te --disk). Aynı ad tanımlıysa vfioctl reddeder; "
              "üzerine yazmak için Gelişmiş'te --force.")
 WIN_ISO = Field("--win-iso", "Windows kurulum ISO'su", "iso",
-                help="Otomatik: vfioctl İndirilenler'de kendisi arar.")
-IMAGE_NAME = Field("--image-name", "Windows sürümü (ISO'daki imaj adı)", "text",
+                help="Otomatik: vfioctl İndirilenler'de kendisi arar. ISO "
+                     "seçilirse içindeki sürümler okunur.")
+IMAGE_NAME = Field("--image-name", "Windows sürümü (ISO'daki imaj adı)", "pick",
                    initial="Windows 11 Pro",
-                   help="ISO'daki imajların listesi henüz okunmuyor (D5); "
-                        "ad ISO'dakiyle birebir aynı olmalı.")
-MEMORY = Field("--memory", "Bellek (MiB)", "int", initial="8192",
-               help="En az 4096; üst sınırı `vfioctl doctor` yazar.")
-VCPU = Field("--vcpu", "vCPU", "int", initial="8", help="Çift sayı, en az 2.")
-# The address is typed: the pick list waits for `inventory --json` (D3), and
-# inventory's text is shown, never parsed. vfioctl's own gate (K14) refuses a
-# controller the host stands on, whatever is typed here.
-SYSTEM_NVME = Field("--system-nvme", "NVMe denetleyicisinin PCI adresi", "text",
-                    help="ör. 0000:03:00.0 — adaylar ve host'a bedelleri: Menü → "
-                         "Cihazı misafire ver → inventory. Host'un üstünde "
-                         "durduğu diski vfioctl reddeder.")
+                   help="Liste ISO seçilince ISO'nun kendisinden okunur "
+                        "(vfioctl guest images); ISO'da olmayan adı vfioctl "
+                        "reddeder.")
+MEMORY = Field("--memory", "Bellek (MiB)", "int", initial="8192")
+VCPU = Field("--vcpu", "vCPU", "pick", initial="8")
+# vfioctl's own gate (K14) refuses a controller the host stands on, whatever
+# is picked or typed here; the list only saves the look-up.
+SYSTEM_NVME = Field("--system-nvme", "NVMe denetleyicisi", "pick",
+                    help="Liste vfioctl inventory'den: ✓ bedelsiz, ! host bir "
+                         "işlevini kaybeder. Host'un üstünde durduğu diski "
+                         "vfioctl reddeder.")
 SECURE_BOOT = _sw("--secure-boot", "Secure Boot anahtarlarını kur",
                   "virt-fw-vars gerekir.")
 HOST_SMBIOS = _sw("--host-smbios", "Host'un SMBIOS kimliğini yaz",
@@ -150,21 +157,10 @@ QCOW2 = Mode(
     key="qcow2",
     title="Windows kur (qcow2)",
     steps=(
-        Step("Kaynak", (
-            NAME,
-            # Next to the name on purpose: vfioctl's default image path does
-            # not follow --name (guest/build.py DEFAULT_DISK, read 2026-11-29;
-            # handed over as D6). A new name with no disk path aims at the
-            # default guest's image -- refused if a domain holds it, recreated
-            # if not.
-            Field("--disk", "Disk imajı (qcow2 yolu)", "text", GUEST,
-                  help="Boş: vfioctl'in varsayılan imajı — bu yol misafirin "
-                       "adına göre DEĞİŞMEZ. Yeni adla kuruyorsanız yeni bir yol "
-                       "verin (ör. ~/.images/<ad>.qcow2); yol mevcut bir dosyaysa "
-                       "silinip yeniden yaratılır."),
-            WIN_ISO,
-            IMAGE_NAME,
-        )),
+        # --disk is not a step: since vfioctl d6c5cec (D6) the image follows
+        # --name (~/.images/<name>.qcow2), so an empty field is the right
+        # answer. Another path is still a Gelişmiş field.
+        Step("Kaynak", (NAME, WIN_ISO, IMAGE_NAME)),
         Step("Donanım", (
             MEMORY, VCPU,
             Field("--size", "Disk boyu (qcow2)", "text", initial="64G"),
@@ -260,9 +256,18 @@ def advanced_fields(mode: Mode = QCOW2) -> tuple[Field, ...]:
     for scope, o in _options():
         if o.flags[0] in taken:
             continue
-        kind = "pair" if o.is_pair else ("text" if o.takes_value else "switch")
+        if o.is_pair:
+            kind = "pair"
+        elif not o.takes_value:
+            kind = "switch"
+        else:
+            kind = "int" if o.type == "int" else "text"
         label = o.flags[0] + (f" {o.metavar}" if o.takes_value else "")
-        out.append(Field(o.flags[0], label, kind, scope, flags=o.flags))
+        help = o.help or ""
+        if o.shown_default:
+            help += f" (boş: {o.shown_default})"
+        out.append(Field(o.flags[0], label, kind, scope, help=help.strip(),
+                         flags=o.flags))
     return tuple(out)
 
 
@@ -282,10 +287,39 @@ def has_password(mode: Mode) -> bool:
     return PASSWORD in stepped_keys(mode)
 
 
-def missing(values: dict[str, str | bool], mode: Mode = QCOW2) -> list[str]:
+def name_problem(name: str) -> str | None:
+    """vfioctl's `domain_name` type (schema; guest/build.py, d6c5cec): the name
+    is a path component of the image, so '/' and the empty, '.' and '..' names
+    are refused (argparse, rc=2). Said here first, so the user does not walk
+    the whole wizard to meet it."""
+    if name in ("", ".", "..") or "/" in name:
+        return "Misafirin adı: boş, '.', '..' olamaz ve '/' içeremez"
+    return None
+
+
+def memory_problem(value: str | bool, limits: dict | None) -> str | None:
+    """vfioctl's own range (doctor --json guest_limits; guard_resources
+    refuses below min and above max). Unknown limits: no opinion."""
+    rng = (limits or {}).get("memory_mib") or {}
+    try:
+        mib = int(str(value))
+    except ValueError:
+        return None
+    lo, hi = rng.get("min"), rng.get("max")
+    if (lo is not None and mib < lo) or (hi is not None and mib > hi):
+        return f"Bellek {lo}–{hi} MiB aralığında olmalı (vfioctl doctor)"
+    return None
+
+
+def missing(values: dict[str, str | bool], mode: Mode = QCOW2,
+            limits: dict | None = None) -> list[str]:
     """Human-readable problems that keep the wizard from the summary."""
     labels = {f.key: f.label for f in all_fields(mode)}
     out = [labels[k] for k in mode.required if not str(values.get(k, "")).strip()]
+    for problem in (name_problem(str(values.get("--name", NAME.initial)).strip()),
+                    memory_problem(values.get("--memory", ""), limits)):
+        if problem:
+            out.append(problem)
     if has_password(mode) and values.get(PASSWORD, "") != values.get(PASSWORD_AGAIN, ""):
         out.append("Parolalar aynı değil")
     return out

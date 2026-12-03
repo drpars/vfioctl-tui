@@ -1,15 +1,17 @@
-"""What the TUI knows about vfioctl's command line.
+"""What the TUI knows about vfioctl's command line: `vfioctl schema`, read live.
 
-Hand-written until vfioctl can dump its own argparse tree (handed over as D1).
-Nothing here is trusted on its own: tests/test_completeness.py walks the
-installed vfioctl's --help and compares it with this table, so a command or
-flag added to vfioctl fails a test here instead of quietly missing from the UI.
+`vfioctl schema` (D1, vfioctl 6b71480) walks the same argparse objects that
+parse vfioctl's command line, so this table cannot fall behind vfioctl: a flag
+vfioctl gains is in the next TUI start's forms without anyone touching this
+file. The app loads it at start (use()); tests load the snapshot in
+tests/data/schema.json, and tests/test_completeness.py keeps that snapshot
+equal to the installed vfioctl's.
+
+What stays hand-written is only what the schema cannot say: READ_ONLY (which
+commands `r` may run as is) and the root's label.
 
 A `--x/--no-x` pair (argparse.BooleanOptionalAction) is one Option with two
 flags, because it is one setting with three states (on, off, default).
-
-`read_only` marks the commands F0 is allowed to run: they take no flags and
-write nothing. Everything else waits for F1's forms and two-step confirmation.
 """
 
 from __future__ import annotations
@@ -17,10 +19,19 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 
+class SchemaError(RuntimeError):
+    pass
+
+
 @dataclass(frozen=True)
 class Option:
     flags: tuple[str, ...]
     metavar: str | None = None  # None: a switch, takes no value
+    type: str = "str"           # str | int | bool | domain_name (schema's)
+    default: object = None
+    choices: tuple[str, ...] | None = None
+    help: str | None = None
+    hidden: bool = False        # not in vfioctl's --help; still in the form
 
     @property
     def takes_value(self) -> bool:
@@ -29,6 +40,14 @@ class Option:
     @property
     def is_pair(self) -> bool:
         return len(self.flags) == 2 and self.flags[1] == "--no-" + self.flags[0][2:]
+
+    @property
+    def shown_default(self) -> str:
+        """The default worth telling the user, or ''. A switch's False and an
+        empty string are argparse's 'not given', not a value."""
+        if self.default in (None, "", False) or not self.takes_value:
+            return ""
+        return str(self.default)
 
 
 @dataclass(frozen=True)
@@ -44,109 +63,57 @@ class Command:
         return " ".join(self.path) or "vfioctl"
 
 
-def opt(*flags: str, metavar: str | None = None) -> Option:
-    return Option(tuple(flags), metavar)
+# Commands `r` may run as is, with no flag: they write nothing. A hand list on
+# purpose -- "writes nothing" is not something argparse knows.
+READ_ONLY: frozenset[tuple[str, ...]] = frozenset({
+    ("doctor",), ("inventory",), ("profiles",), ("guest", "status"), ("schema",),
+})
+
+# Option kinds that take a value (schema `kind`); every other kind is a switch.
+# `append` is sent once per form, like `value` -- vfioctl has none today.
+_VALUE_KINDS = {"value", "append"}
+
+COMMANDS: tuple[Command, ...] = ()
 
 
-def pair(flag: str) -> Option:
-    return Option((flag, "--no-" + flag[2:]))
+def _option(o: dict) -> Option:
+    flags = tuple(o["flags"])
+    takes = o.get("kind") in _VALUE_KINDS
+    metavar = (o.get("metavar") or o["dest"].upper()) if takes else None
+    choices = o.get("choices")
+    return Option(flags, metavar, o.get("type") or "str", o.get("default"),
+                  tuple(str(c) for c in choices) if choices else None,
+                  o.get("help"), bool(o.get("hidden")))
 
 
-COMMANDS: tuple[Command, ...] = (
-    Command((), "kök seçenekler", (opt("--profile", metavar="PROFILE"),), runnable=False),
-    Command(("doctor",), "makineyi ölç, hiçbir şey yazma", read_only=True),
-    Command(("inventory",), "devredilebilecek cihazlar ve host'a bedelleri", read_only=True),
-    Command(("profiles",), "tanınan makineler", read_only=True),
-    Command(("install",), "host tarafını kur", (
-        opt("--check"),
-        opt("--kvmfr-mb", metavar="KVMFR_MB"),
-    )),
-    Command(("uninstall",), "kurulanı geri al"),
-    Command(("selftest",), "devri art arda N tur koş ve yargıla", (
-        opt("--rounds", metavar="ROUNDS"),
-        opt("--domain", metavar="DOMAIN"),
-        opt("--compositor", metavar="COMPOSITOR"),
-        opt("--poller", metavar="POLLER"),
-        opt("--no-poller"),
-        opt("--boot-timeout", metavar="BOOT_TIMEOUT"),
-        opt("--shutdown-timeout", metavar="SHUTDOWN_TIMEOUT"),
-        opt("--preflight"),
-        opt("--yes"),
-    )),
-    Command(("guest",), "misafir tarafı — ortak seçenekler", (
-        opt("--name", metavar="NAME"),
-        opt("--disk", metavar="DISK"),
-    ), runnable=False),
-    Command(("guest", "build"), "Windows misafirini baştan sona kur", (
-        opt("--win-iso", metavar="WIN_ISO"),
-        opt("--virtio-iso", metavar="VIRTIO_ISO"),
-        opt("--size", metavar="SIZE"),
-        opt("--system-nvme", metavar="PCI"),
-        opt("--adopt"),
-        opt("--memory", metavar="MEMORY"),
-        opt("--vcpu", metavar="VCPU"),
-        opt("--locale", metavar="LOCALE"),
-        opt("--timezone", metavar="TIMEZONE"),
-        opt("--image-name", metavar="IMAGE_NAME"),
-        opt("--hostname", metavar="HOSTNAME"),
-        opt("--user", metavar="USER"),
-        opt("--password", metavar="PASSWORD"),
-        opt("--password-file", metavar="PASSWORD_FILE"),
-        opt("--enter-seconds", metavar="ENTER_SECONDS"),
-        opt("--timeout", metavar="TIMEOUT"),
-        opt("--force"),
-        opt("--setup"),
-        opt("--confirm-wipe"),
-        opt("--confirm-undefine"),
-        opt("--gpu-name", metavar="GPU_NAME"),
-        pair("--secure-boot"),
-        pair("--host-smbios"),
-        pair("--debloat"),
-        pair("--disable-defender"),
-    )),
-    Command(("guest", "status"), "domain ve ajan durumu", read_only=True),
-    Command(("guest", "secureboot"), "varstore'a Secure Boot anahtarlarını kur", (
-        opt("--yes"),
-    )),
-    Command(("guest", "smbios"), "host'un SMBIOS kimliğini yaz / kaldır", (
-        opt("--off"),
-    )),
-    Command(("guest", "screenshot"), "ekran görüntüsü al", (
-        opt("--out", metavar="OUT"),
-    )),
-    Command(("guest", "debloat"), "son --debloat raporunu misafirden oku"),
-    Command(("guest", "autologon"), "konsol oturumunu aç", (
-        opt("--user", metavar="USER"),
-        opt("--password", metavar="PASSWORD"),
-        opt("--password-file", metavar="PASSWORD_FILE"),
-    )),
-    Command(("guest", "setup"), "misafir betiklerini sür (VDD, LG, ekran)", (
-        opt("--gpu-name", metavar="GPU_NAME"),
-        opt("--start"),
-        opt("--timeout", metavar="TIMEOUT"),
-        opt("--yes"),
-    )),
-    Command(("guest", "usb"), "koşan misafire USB aygıtı ödünç ver / geri al", (
-        opt("--attach", metavar="VENDOR:PRODUCT"),
-        opt("--detach", metavar="VENDOR:PRODUCT"),
-    )),
-    Command(("guest", "nvme"), "NVMe denetleyicisini ver / geri al", (
-        opt("--attach", metavar="PCI"),
-        opt("--detach", metavar="PCI"),
-        opt("--confirm-unattended"),
-    )),
-    Command(("guest", "eject"), "kurulum ortamını çıkar", (
-        opt("--all"),
-        opt("--drives"),
-    )),
-    Command(("guest", "passthrough"), "kartı domain'e ver / geri al", (
-        opt("--off"),
-        opt("--profile", metavar="PROFILE"),
-    )),
-    Command(("guest", "clean"), "domain + disk + çalışma dizini sil", (
-        opt("--confirm-undefine"),
-    )),
-)
+def parse(doc: dict) -> tuple[Command, ...]:
+    """The command table from a `vfioctl schema` document."""
+    out: list[Command] = []
+
+    def walk(node: dict, path: tuple[str, ...]) -> None:
+        if node.get("positionals"):
+            # No form can carry one today (vfioctl has none): say so loudly
+            # rather than offer a form that cannot run the command.
+            raise SchemaError(f"{' '.join(('vfioctl',) + path)}: konumsal "
+                              "argüman var; bu TUI onları göstermiyor")
+        subs = node.get("commands") or {}
+        summary = "kök seçenekler" if not path else (node.get("help") or "")
+        out.append(Command(path, summary, tuple(_option(o) for o in node["options"]),
+                           runnable=not subs, read_only=path in READ_ONLY))
+        for name, child in subs.items():
+            if child is not None:
+                walk(child, path + (name,))
+
+    try:
+        walk(doc["parser"], ())
+    except (KeyError, TypeError) as exc:
+        raise SchemaError(f"vfioctl schema okunamadı: {exc!r}") from exc
+    return tuple(out)
+
+
+def use(doc: dict) -> None:
+    global COMMANDS
+    COMMANDS = parse(doc)
 
 
 def command(*path: str) -> Command:
@@ -160,9 +127,5 @@ def runnable() -> list[Command]:
     return [c for c in COMMANDS if c.runnable]
 
 
-def surface() -> dict[tuple[str, ...], frozenset[tuple[tuple[str, ...], bool]]]:
-    """The table in the shape surface.live_surface() returns, for comparison."""
-    return {
-        c.path: frozenset((o.flags, o.takes_value) for o in c.options)
-        for c in COMMANDS
-    }
+def flags_of(*path: str) -> set[str]:
+    return {f for o in command(*path).options for f in o.flags}

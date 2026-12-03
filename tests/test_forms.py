@@ -11,7 +11,7 @@ from unittest import mock
 
 from textual.widgets import Input, ListView, RichLog, Static
 
-from vfioctl_tui import form, gates, spec, surface
+from vfioctl_tui import form, gates, spec
 from vfioctl_tui.app import ENV_VFIOCTL, TASKS, VfioctlTUI
 from vfioctl_tui.history import History
 from vfioctl_tui.screens import ActionsScreen, ConfirmScreen, FormScreen
@@ -84,14 +84,43 @@ class Argv(unittest.TestCase):
         # A flag mentioned elsewhere in the hint is not the one asked for.
         self.assertIsNone(gates.refusal(c, argv + ["--confirm-wipe"], 1, wipe))
 
-    def test_option_help(self):
-        text = ("usage: x [-h] [--a A] [--b | --no-b]\n\noptions:\n"
-                "  -h, --help  show\n  --a A       birinci\n              devam\n"
-                "  --b, --no-b\n              ikinci\n  --c\n")
-        h = surface.option_help(text)
-        self.assertEqual(h["--a"], "birinci devam")
-        self.assertEqual(h["--no-b"], "ikinci")
-        self.assertNotIn("--c", h)
+    def kinds(self, *path):
+        return {f.flag: f for f in form.fields(spec.command(*path))}
+
+    def test_kinds_follow_the_schema(self):
+        build = self.kinds("guest", "build")
+        self.assertEqual(build["--name"].kind, "domain")        # type domain_name
+        self.assertEqual(build["--memory"].kind, "int")
+        self.assertEqual(build["--secure-boot"].kind, "pair")
+        self.assertEqual(build["--password"].kind, "secret")
+        self.assertEqual(build["--adopt"].kind, "switch")
+        self.assertEqual(build["--win-iso"].kind, "text")
+        self.assertEqual(self.kinds("selftest")["--domain"].kind, "domain")
+
+    def test_help_is_vfioctls_with_its_default(self):
+        f = self.kinds("selftest")["--rounds"]
+        self.assertIn(f.option.help, form.help_line(f))
+        self.assertIn("(boş: 5)", form.help_line(f))
+        hidden = self.kinds("uninstall")["--kvmfr-mb"]
+        self.assertTrue(hidden.option.hidden)
+        self.assertIn("gizli", form.help_line(hidden))
+
+    def test_choices_become_a_select(self):
+        doc = {"parser": {"options": [], "positionals": [], "commands": {"x": {
+            "help": "x", "positionals": [], "commands": None, "options": [
+                {"dest": "mode", "flags": ["--mode"], "kind": "value", "type": "str",
+                 "default": "a", "choices": ["a", "b"], "metavar": None,
+                 "help": "kip", "hidden": False}]}}}}
+        (_, x) = spec.parse(doc)
+        (o,) = x.options
+        self.assertEqual((form._kind(x.path, o), o.choices), ("choice", ("a", "b")))
+
+    def test_a_positional_is_refused_loudly(self):
+        doc = {"parser": {"options": [], "positionals": [], "commands": {"x": {
+            "help": "x", "options": [], "commands": None,
+            "positionals": [{"dest": "path"}]}}}}
+        with self.assertRaises(spec.SchemaError):
+            spec.parse(doc)
 
 
 class AppForms(unittest.IsolatedAsyncioTestCase):
@@ -109,8 +138,7 @@ class AppForms(unittest.IsolatedAsyncioTestCase):
             self.addCleanup(p.stop)
 
     def app(self):
-        return VfioctlTUI(history=History(Path(self.tmp.name) / "state"),
-                          load_help=False)
+        return VfioctlTUI(history=History(Path(self.tmp.name) / "state"))
 
     async def settle(self, app, pilot):
         await pilot.pause()

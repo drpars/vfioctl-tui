@@ -5,14 +5,19 @@ import vfioctl: it runs the installed `vfioctl` command as a child process,
 shows the exact command line before anything runs, and streams the output
 live.
 
-**Status: F4.** The *Menü* tab has the tasks: *Windows kur* (qcow2 image,
-NVMe drive, or adopting Windows already on a drive), *Misafiri yönet*,
-*Cihazı misafire ver / geri al* (USB, NVMe, card), *Host kurulumu*, and two
-flows: *Kartlı oturum* (card into the domain → preflight → start with the
-card) and *Kabul testi* (preflight → handover rounds). The *Komutlar* tab has
-every vfioctl command with a form for every flag, generated from
-`vfioctl_tui/spec.py`; the help line beside each flag is vfioctl's own
-`--help`.
+**Status: F4 + vfioctl's JSON.** The *Menü* tab opens with a summary
+(`doctor --json`: gate, profile, `qemu.conf`; `guest status --json` per
+domain: state, agent, who holds the card) and has the tasks: *Windows kur*
+(qcow2 image, NVMe drive, or adopting Windows already on a drive), *Misafiri
+yönet*, *Cihazı misafire ver / geri al* (USB and NVMe as one pick list each,
+the card), *Host kurulumu*, and two flows: *Kartlı oturum* (card into the
+domain → preflight → start with the card) and *Kabul testi* (preflight →
+handover rounds). The *Komutlar* tab has every vfioctl command with a form
+for every flag, built at start from `vfioctl schema`; the help line beside
+each flag is vfioctl's own.
+
+**Requires vfioctl r118 or later** (`vfioctl schema` and the `--json`
+reads; contract: `docs/JSON.md` in vfioctl's repo).
 
 ## Run
 
@@ -32,7 +37,12 @@ e.g. `VFIOCTL_TUI_VFIOCTL="python3 ~/src/vfioctl/vfioctl"` for a checkout.
 ## Design rules
 
 - **vfioctl stays the only authority.** Output is shown, not parsed; the TUI
-  does not re-implement vfioctl's checks, it shows vfioctl's refusals.
+  does not re-implement vfioctl's checks, it shows vfioctl's refusals. What
+  it reads is vfioctl's JSON (`vfioctl_tui/vfjson.py`) — the command table,
+  the summary, the pick lists (vCPU steps and memory range, NVMe
+  controllers, USB devices, Windows editions in the ISO). Every pick list
+  ends in *Başka…*: a list never blocks a value vfioctl would take. The one
+  text still read is a gate's refusal hint, below.
 - **No terminal for the child.** stdin is `/dev/null`. Every vfioctl
   confirmation has a flag, and without a tty vfioctl refuses and names it.
 - **Two-step confirmation.** A command is run without its confirmation flag
@@ -50,9 +60,12 @@ e.g. `VFIOCTL_TUI_VFIOCTL="python3 ~/src/vfioctl/vfioctl"` for a checkout.
   (Ctrl+Alt+F3) resumes it from *Kaldığı yerden sür*
   (`$XDG_STATE_HOME/vfioctl-tui/flow.json`). An explicit `--yes` typed into a
   *Komutlar* form is still honoured: that is the expert's own call.
-- **Completeness is tested, not promised.** `tests/test_completeness.py` walks
-  the installed vfioctl's `--help` and compares every command and flag with
-  `vfioctl_tui/spec.py`.
+- **Completeness is built in, and what is hand-written is tested.** Forms come
+  from `vfioctl schema`, the same argparse objects that parse vfioctl's
+  command line, so a new flag is in the form at the next start.
+  `tests/test_completeness.py` checks that every flag the TUI names by hand
+  (wizard, menu actions, flows, gates) exists, and that the snapshot the
+  tests run on (`tests/data/schema.json`) is the installed vfioctl's.
 - **Passwords never go on the command line**; run history
   (`$XDG_STATE_HOME/vfioctl-tui`, mode 0700) masks `--password` anyway.
 
@@ -62,7 +75,10 @@ e.g. `VFIOCTL_TUI_VFIOCTL="python3 ~/src/vfioctl/vfioctl"` for a checkout.
 python -m unittest -v
 ```
 
-The completeness test is skipped (not passed) when vfioctl is not installed.
+The tests run against `tests/fake_vfioctl.py`, which answers the JSON reads
+in vfioctl's contract. The installed-vfioctl half of the completeness test is
+skipped (not passed) when vfioctl is not installed; when vfioctl changes, it
+fails until `vfioctl schema > tests/data/schema.json` is re-run.
 
 ## License
 

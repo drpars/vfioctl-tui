@@ -5,15 +5,22 @@ The preview at the bottom follows every keystroke, so the user always sees
 what will run. The screen does not run anything itself: it dismisses with
 (values, password) and the app runs it, so the run lands in the same panel
 and history as every other command.
+
+Pick lists (wizard.py says which) are read before the screen opens
+(read_choices, in the app's worker) except the Windows editions, which depend
+on the ISO and are read when one is picked. Every pick list ends in "Başka…",
+which opens a text field: a list that is wrong or incomplete never blocks.
 """
 
 from __future__ import annotations
 
 import shlex
 import subprocess
+from dataclasses import dataclass, field as dc_field
 from pathlib import Path
 
 from rich.text import Text
+from textual import work
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
@@ -23,10 +30,41 @@ from textual.widgets import (
     Static,
 )
 
-from . import wizard
+from . import devices, vfjson, wizard
 
 OTHER = "__other__"
 PASSWORD_FILE_SHOWN = "<maskeli parola dosyası>"
+
+
+@dataclass
+class Choices:
+    """What vfioctl's JSON said, for the pick lists. None: not read."""
+    limits: dict | None = None                      # doctor guest_limits
+    nvme: list[tuple[str, str]] | None = None       # (label, address)
+    nvme_refused: list[str] = dc_field(default_factory=list)
+    errors: list[str] = dc_field(default_factory=list)
+
+    def vcpu_options(self) -> list[tuple[str, str]] | None:
+        v = (self.limits or {}).get("vcpu")
+        if not v or not v.get("max"):
+            return None
+        return [(str(n), str(n))
+                for n in range(v.get("min") or 2, v["max"] + 1, v.get("step") or 2)]
+
+
+def read_choices(vfioctl: list[str], mode: wizard.Mode) -> Choices:
+    """Blocking: run it in a worker thread."""
+    out = Choices()
+    try:
+        out.limits = vfjson.doctor(vfioctl).get("guest_limits")
+    except vfjson.ReadError as exc:
+        out.errors.append(str(exc))
+    if "--system-nvme" in wizard.stepped_keys(mode):
+        try:
+            out.nvme, out.nvme_refused = devices.nvme_choices(vfjson.inventory(vfioctl))
+        except vfjson.ReadError as exc:
+            out.errors.append(str(exc))
+    return out
 
 
 def download_dir() -> Path:
@@ -73,14 +111,22 @@ class WizardScreen(Screen):
     ]
 
     def __init__(self, vfioctl: list[str], isos: list[Path] | None = None,
-                 mode: wizard.Mode = wizard.QCOW2):
+                 mode: wizard.Mode = wizard.QCOW2, choices: Choices | None = None):
         super().__init__()
         self.vfioctl = vfioctl
         self.mode = mode
         self.isos = find_isos() if isos is None else isos
+        self.choices = choices or Choices()
         self.steps = wizard.all_steps(mode)
         self.values = wizard.initial_values(mode)
         self.index = 0
+        self.pick_options: dict[str, list[tuple[str, str]] | None] = {
+            "--vcpu": self.choices.vcpu_options(),
+            "--system-nvme": self.choices.nvme,
+            # Until an ISO is picked, the one edition the wizard would send.
+            "--image-name": [(str(wizard.IMAGE_NAME.initial),
+                              str(wizard.IMAGE_NAME.initial))],
+        }
 
     # -- layout -----------------------------------------------------------
 
@@ -128,35 +174,92 @@ class WizardScreen(Screen):
                                   (f"açık ({field.flags[0]})", "on"),
                                   (f"kapalı ({field.flags[1]})", "off")],
                                  value="", allow_blank=False, id=field.widget_id)
+                elif field.kind == "pick" and self.pick_options.get(field.key) is not None:
+                    yield from self.pick_widgets(field)
                 else:
                     yield Input(value=str(field.initial),
                                 password=field.kind == "secret",
-                                type="integer" if field.kind == "int" else "text",
+                                type="integer" if field.kind == "int"
+                                or field.key == "--vcpu" else "text",
                                 id=field.widget_id)
-            if field.help:
-                yield Static(field.help, classes="help")
+            yield Static(self.help_for(field), classes="help",
+                         id=field.widget_id + "-help")
+
+    def pick_widgets(self, field: wizard.Field) -> ComposeResult:
+        options = list(self.pick_options[field.key] or [])
+        values = [v for _, v in options]
+        initial = str(field.initial)
+        if not initial:
+            # Nothing is picked for the user: for --system-nvme the pick is
+            # the drive a wiping round erases (seen in the real list,
+            # 2026-12-03: one candidate, it came up selected). Empty stays
+            # empty, so the field is still "missing" until chosen.
+            options.insert(0, ("— seçin —", ""))
+            value, typed = "", ""
+        elif initial in values:
+            value, typed = initial, ""
+        elif field.key == "--vcpu" and values:
+            # The machine has fewer CPUs than the pre-filled 8: its largest.
+            value, typed = values[-1], ""
+            self.values[field.key] = value
+        else:
+            value, typed = OTHER, initial
+        yield Select(options + [("Başka…", OTHER)], value=value,
+                     allow_blank=False, id=field.widget_id)
+        yield Input(value=typed, id=field.widget_id + "-other",
+                    classes="" if value == OTHER else "hidden")
+
+    def help_for(self, field: wizard.Field) -> str:
+        if field.key == "--memory":
+            rng = (self.choices.limits or {}).get("memory_mib")
+            if rng:
+                return (f"Aralık {rng['min']}–{rng['max']} MiB (vfioctl doctor: "
+                        f"host'a {rng.get('host_reserve', '?')} MiB kalır).")
+            return "Aralık okunamadı: vfioctl kendi sınırıyla reddeder."
+        if field.key == "--vcpu":
+            v = (self.choices.limits or {}).get("vcpu")
+            if v:
+                return (f"Çift sayı, {v['min']}–{v['max']} (makinedeki işlemci "
+                        "sayısı; üstü vfioctl'de uyarır, reddetmez).")
+            return "Çift sayı, en az 2."
+        if field.key == "--system-nvme" and self.choices.nvme_refused:
+            return (field.help + "\nListede yok, vfioctl reddeder:\n  "
+                    + "\n  ".join(self.choices.nvme_refused))
+        return field.help
 
     def on_mount(self) -> None:
         self.show_step()
+        if self.choices.errors:
+            self.notify("Liste okunamadı, alan elle yazılır: "
+                        + "; ".join(self.choices.errors), severity="warning")
 
     # -- state ------------------------------------------------------------
 
     def field_by_id(self, widget_id: str) -> wizard.Field | None:
         for f in wizard.all_fields(self.mode):
-            if widget_id in (f.widget_id, f.widget_id + "-path"):
+            if widget_id in (f.widget_id, f.widget_id + "-path",
+                             f.widget_id + "-other"):
                 return f
         return None
+
+    def has_select(self, field: wizard.Field) -> bool:
+        return bool(self.query(f"Select#{field.widget_id}"))
 
     def on_input_changed(self, event: Input.Changed) -> None:
         field = self.field_by_id(event.input.id or "")
         if field is None:
             return
-        if field.kind == "iso":
+        if field.kind in ("iso", "pick") and self.has_select(field):
             if self.query_one(f"#{field.widget_id}", Select).value == OTHER:
                 self.values[field.key] = event.value
         else:
             self.values[field.key] = event.value
         self.refresh_preview()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        field = self.field_by_id(event.input.id or "")
+        if field is not None and field.kind == "iso" and event.value.strip():
+            self.read_images(event.value.strip())
 
     def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
         field = self.field_by_id(event.checkbox.id or "")
@@ -169,16 +272,57 @@ class WizardScreen(Screen):
         if field is None:
             return
         value = "" if event.value is Select.BLANK else str(event.value)
-        if field.kind == "iso":
-            path_input = self.query_one(f"#{field.widget_id}-path", Input)
-            path_input.set_class(value != OTHER, "hidden")
+        if field.kind in ("iso", "pick"):
+            suffix = "-path" if field.kind == "iso" else "-other"
+            typed = self.query_one(f"#{field.widget_id}{suffix}", Input)
+            typed.set_class(value != OTHER, "hidden")
             if value == OTHER:
-                self.values[field.key] = path_input.value
-                path_input.focus()
+                self.values[field.key] = typed.value
+                typed.focus()
             else:
                 self.values[field.key] = value
+                if field.kind == "iso" and value:
+                    self.read_images(value)
         else:
             self.values[field.key] = value
+        self.refresh_preview()
+
+    # -- Windows editions from the ISO (D5) -------------------------------
+
+    @work(thread=True, exclusive=True, group="images")
+    def read_images(self, iso: str) -> None:
+        if wizard.IMAGE_NAME.key not in wizard.stepped_keys(self.mode):
+            return
+        self.app.call_from_thread(self.set_help, wizard.IMAGE_NAME,
+                                  "ISO'daki sürümler okunuyor (vfioctl guest images)…")
+        try:
+            names = [i["name"] for i in vfjson.images(self.vfioctl, iso).get("images", [])]
+        except vfjson.ReadError as exc:
+            self.app.call_from_thread(self.set_help, wizard.IMAGE_NAME,
+                                      f"Sürümler okunamadı: {exc}")
+            return
+        self.app.call_from_thread(self.show_images, Path(iso).name, names)
+
+    def set_help(self, field: wizard.Field, text: str) -> None:
+        for w in self.query(f"#{field.widget_id}-help").results(Static):
+            w.update(text)
+
+    def show_images(self, iso_name: str, names: list[str]) -> None:
+        field = wizard.IMAGE_NAME
+        select = self.query_one(f"#{field.widget_id}", Select)
+        typed = self.query_one(f"#{field.widget_id}-other", Input)
+        current = str(self.values.get(field.key, ""))
+        select.set_options([(n, n) for n in names] + [("Başka…", OTHER)])
+        if current in names:
+            select.value = current
+            note = f"{len(names)} sürüm, {iso_name} içinden."
+        else:
+            typed.value = current
+            select.value = OTHER
+            note = (f"{len(names)} sürüm, {iso_name} içinden — '{current}' bu "
+                    "ISO'da yok, vfioctl reddeder; listeden seçin.")
+        self.values[field.key] = current
+        self.set_help(field, note)
         self.refresh_preview()
 
     def argv(self, password_file: str | None = PASSWORD_FILE_SHOWN) -> list[str]:
@@ -190,7 +334,7 @@ class WizardScreen(Screen):
     def refresh_preview(self) -> None:
         self.query_one("#wizard-preview", Static).update(
             Text(f"$ {self.command_line()}", style="bold"))
-        problems = wizard.missing(self.values, self.mode)
+        problems = wizard.missing(self.values, self.mode, self.choices.limits)
         self.query_one("#wizard-problems", Static).update(
             Text("Eksik: " + ", ".join(problems)) if problems else "")
         if self.on_summary:
@@ -235,7 +379,7 @@ class WizardScreen(Screen):
         if self.mode.note:
             text.append(self.mode.note + "\n",
                         style="bold yellow" if self.mode is wizard.NVME else "dim")
-        problems = wizard.missing(self.values, self.mode)
+        problems = wizard.missing(self.values, self.mode, self.choices.limits)
         if problems:
             text.append("\nKoşmadan önce düzeltin: " + ", ".join(problems),
                         style="bold red")
@@ -255,7 +399,7 @@ class WizardScreen(Screen):
         self.dismiss(None)
 
     def action_run(self) -> None:
-        problems = wizard.missing(self.values, self.mode)
+        problems = wizard.missing(self.values, self.mode, self.choices.limits)
         if problems:
             self.notify("Eksik: " + ", ".join(problems), severity="error")
             return

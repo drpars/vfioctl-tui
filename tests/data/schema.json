@@ -1,0 +1,1228 @@
+{
+  "schema": 1,
+  "command": "schema",
+  "parser": {
+    "prog": "vfioctl",
+    "description": "VFIO GPU passthrough kurulumunu kur, ölç ve sür",
+    "options": [
+      {
+        "dest": "profile",
+        "flags": [
+          "--profile"
+        ],
+        "kind": "value",
+        "type": "str",
+        "default": null,
+        "choices": null,
+        "metavar": null,
+        "nargs": null,
+        "required": false,
+        "hidden": false,
+        "help": "DMI ile seçmek yerine adı verilen profili kullan"
+      }
+    ],
+    "positionals": [],
+    "exclusive_groups": [],
+    "commands": {
+      "doctor": {
+        "prog": "vfioctl doctor",
+        "description": null,
+        "options": [
+          {
+            "dest": "json",
+            "flags": [
+              "--json"
+            ],
+            "kind": "flag",
+            "type": "bool",
+            "default": false,
+            "choices": null,
+            "metavar": null,
+            "nargs": 0,
+            "required": false,
+            "hidden": false,
+            "help": "makinece okunur çıktı (sözleşme: docs/JSON.md)"
+          }
+        ],
+        "positionals": [],
+        "exclusive_groups": [],
+        "commands": null,
+        "help": "makineyi ölç, hiçbir şey yazma"
+      },
+      "inventory": {
+        "prog": "vfioctl inventory",
+        "description": null,
+        "options": [
+          {
+            "dest": "json",
+            "flags": [
+              "--json"
+            ],
+            "kind": "flag",
+            "type": "bool",
+            "default": false,
+            "choices": null,
+            "metavar": null,
+            "nargs": 0,
+            "required": false,
+            "hidden": false,
+            "help": "makinece okunur çıktı (sözleşme: docs/JSON.md)"
+          }
+        ],
+        "positionals": [],
+        "exclusive_groups": [],
+        "commands": null,
+        "help": "devredilebilecek cihazları listele ve her birinin host'a bedelini söyle"
+      },
+      "profiles": {
+        "prog": "vfioctl profiles",
+        "description": null,
+        "options": [],
+        "positionals": [],
+        "exclusive_groups": [],
+        "commands": null,
+        "help": "tanınan makineleri listele"
+      },
+      "install": {
+        "prog": "vfioctl install",
+        "description": null,
+        "options": [
+          {
+            "dest": "check",
+            "flags": [
+              "--check"
+            ],
+            "kind": "flag",
+            "type": "bool",
+            "default": false,
+            "choices": null,
+            "metavar": null,
+            "nargs": 0,
+            "required": false,
+            "hidden": false,
+            "help": "hiçbir şey yazma, kurulu hâlle farkı göster"
+          },
+          {
+            "dest": "kvmfr_mb",
+            "flags": [
+              "--kvmfr-mb"
+            ],
+            "kind": "value",
+            "type": "int",
+            "default": null,
+            "choices": null,
+            "metavar": null,
+            "nargs": null,
+            "required": false,
+            "hidden": false,
+            "help": "kvmfr paylaşımlı bellek boyutu (varsayılan: en büyük bağlı ekrandan hesaplanır)"
+          }
+        ],
+        "positionals": [],
+        "exclusive_groups": [],
+        "commands": null,
+        "help": "host tarafını kur"
+      },
+      "uninstall": {
+        "prog": "vfioctl uninstall",
+        "description": null,
+        "options": [
+          {
+            "dest": "kvmfr_mb",
+            "flags": [
+              "--kvmfr-mb"
+            ],
+            "kind": "value",
+            "type": "int",
+            "default": null,
+            "choices": null,
+            "metavar": null,
+            "nargs": null,
+            "required": false,
+            "hidden": true,
+            "help": null
+          }
+        ],
+        "positionals": [],
+        "exclusive_groups": [],
+        "commands": null,
+        "help": "kurulanı geri al"
+      },
+      "selftest": {
+        "prog": "vfioctl selftest",
+        "description": null,
+        "options": [
+          {
+            "dest": "rounds",
+            "flags": [
+              "--rounds"
+            ],
+            "kind": "value",
+            "type": "int",
+            "default": 5,
+            "choices": null,
+            "metavar": null,
+            "nargs": null,
+            "required": false,
+            "hidden": false,
+            "help": "tur sayısı (varsayılan 5 — kabul ölçütü)"
+          },
+          {
+            "dest": "domain",
+            "flags": [
+              "--domain"
+            ],
+            "kind": "value",
+            "type": "str",
+            "default": null,
+            "choices": null,
+            "metavar": null,
+            "nargs": null,
+            "required": false,
+            "hidden": false,
+            "help": "libvirt domain adı (zorunlu — varsayılanı yok)"
+          },
+          {
+            "dest": "compositor",
+            "flags": [
+              "--compositor"
+            ],
+            "kind": "value",
+            "type": "str",
+            "default": "Hyprland",
+            "choices": null,
+            "metavar": null,
+            "nargs": null,
+            "required": false,
+            "hidden": false,
+            "help": "hayatta kaldığı denetlenecek süreç"
+          },
+          {
+            "dest": "poller",
+            "flags": [
+              "--poller"
+            ],
+            "kind": "value",
+            "type": "str",
+            "default": "waybar",
+            "choices": null,
+            "metavar": null,
+            "nargs": null,
+            "required": false,
+            "hidden": false,
+            "help": "kartı yoklayan süreç — testin parçası"
+          },
+          {
+            "dest": "no_poller",
+            "flags": [
+              "--no-poller"
+            ],
+            "kind": "flag",
+            "type": "bool",
+            "default": false,
+            "choices": null,
+            "metavar": null,
+            "nargs": 0,
+            "required": false,
+            "hidden": false,
+            "help": "yoklayıcısız taban çizgisi; kabul turu değildir"
+          },
+          {
+            "dest": "boot_timeout",
+            "flags": [
+              "--boot-timeout"
+            ],
+            "kind": "value",
+            "type": "int",
+            "default": 300,
+            "choices": null,
+            "metavar": null,
+            "nargs": null,
+            "required": false,
+            "hidden": false,
+            "help": "misafirin ajanı cevaplaması için saniye (varsayılan 300)"
+          },
+          {
+            "dest": "shutdown_timeout",
+            "flags": [
+              "--shutdown-timeout"
+            ],
+            "kind": "value",
+            "type": "int",
+            "default": 300,
+            "choices": null,
+            "metavar": null,
+            "nargs": null,
+            "required": false,
+            "hidden": false,
+            "help": "misafirin kapanması için saniye (varsayılan 300)"
+          },
+          {
+            "dest": "preflight",
+            "flags": [
+              "--preflight"
+            ],
+            "kind": "flag",
+            "type": "bool",
+            "default": false,
+            "choices": null,
+            "metavar": null,
+            "nargs": 0,
+            "required": false,
+            "hidden": false,
+            "help": "yalnızca okuma: devir şu an geçer miydi — VM başlatma"
+          },
+          {
+            "dest": "yes",
+            "flags": [
+              "--yes"
+            ],
+            "kind": "flag",
+            "type": "bool",
+            "default": false,
+            "choices": null,
+            "metavar": null,
+            "nargs": 0,
+            "required": false,
+            "hidden": false,
+            "help": "VT uyarısını sorma"
+          }
+        ],
+        "positionals": [],
+        "exclusive_groups": [],
+        "commands": null,
+        "help": "devri art arda N tur koş ve yargıla"
+      },
+      "guest": {
+        "prog": "vfioctl guest",
+        "description": "Windows misafirini gözetimsiz kur (autounattend.xml turu)",
+        "options": [
+          {
+            "dest": "name",
+            "flags": [
+              "--name"
+            ],
+            "kind": "value",
+            "type": "domain_name",
+            "default": "win11-test",
+            "choices": null,
+            "metavar": null,
+            "nargs": null,
+            "required": false,
+            "hidden": false,
+            "help": "domain adı (varsayılan: win11-test)"
+          },
+          {
+            "dest": "disk",
+            "flags": [
+              "--disk"
+            ],
+            "kind": "value",
+            "type": "str",
+            "default": "",
+            "choices": null,
+            "metavar": null,
+            "nargs": null,
+            "required": false,
+            "hidden": false,
+            "help": "sistem diski imajı (varsayılan: /home/drpars/.images/<ad>.qcow2; domain tanımlıysa önce onunki sorulur)"
+          }
+        ],
+        "positionals": [],
+        "exclusive_groups": [],
+        "commands": {
+          "build": {
+            "prog": "vfioctl guest build",
+            "description": null,
+            "options": [
+              {
+                "dest": "win_iso",
+                "flags": [
+                  "--win-iso"
+                ],
+                "kind": "value",
+                "type": "str",
+                "default": "",
+                "choices": null,
+                "metavar": null,
+                "nargs": null,
+                "required": false,
+                "hidden": false,
+                "help": "Windows kurulum ISO'su"
+              },
+              {
+                "dest": "virtio_iso",
+                "flags": [
+                  "--virtio-iso"
+                ],
+                "kind": "value",
+                "type": "str",
+                "default": "/var/lib/libvirt/images/virtio-win.iso",
+                "choices": null,
+                "metavar": null,
+                "nargs": null,
+                "required": false,
+                "hidden": false,
+                "help": null
+              },
+              {
+                "dest": "size",
+                "flags": [
+                  "--size"
+                ],
+                "kind": "value",
+                "type": "str",
+                "default": "",
+                "choices": null,
+                "metavar": null,
+                "nargs": null,
+                "required": false,
+                "hidden": false,
+                "help": "qcow2 boyutu (varsayılan: 64G; --system-nvme ile birlikte verilemez)"
+              },
+              {
+                "dest": "system_nvme",
+                "flags": [
+                  "--system-nvme"
+                ],
+                "kind": "value",
+                "type": "str",
+                "default": "",
+                "choices": null,
+                "metavar": "PCI",
+                "nargs": null,
+                "required": false,
+                "hidden": false,
+                "help": "sistem diski qcow2 değil bu NVMe denetleyicisi olsun (kip 2; --disk ve --size ile birlikte verilmez)"
+              },
+              {
+                "dest": "adopt",
+                "flags": [
+                  "--adopt"
+                ],
+                "kind": "flag",
+                "type": "bool",
+                "default": false,
+                "choices": null,
+                "metavar": null,
+                "nargs": 0,
+                "required": false,
+                "hidden": false,
+                "help": "--system-nvme'deki diskte zaten kurulu bir sistem var: domain'i onun etrafında tanımla, kurma (ortam takılmaz, misafir başlatılmaz, diske yazılmaz)"
+              },
+              {
+                "dest": "memory",
+                "flags": [
+                  "--memory"
+                ],
+                "kind": "value",
+                "type": "int",
+                "default": 8192,
+                "choices": null,
+                "metavar": null,
+                "nargs": null,
+                "required": false,
+                "hidden": false,
+                "help": "MiB (en az 4096 -- Windows 11'in tabanı; üst sınır makinenin RAM'i eksi host'a ayrılan pay, aşarsa reddedilir -- aralığı `vfioctl doctor` yazar)"
+              },
+              {
+                "dest": "vcpu",
+                "flags": [
+                  "--vcpu"
+                ],
+                "kind": "value",
+                "type": "int",
+                "default": 8,
+                "choices": null,
+                "metavar": null,
+                "nargs": null,
+                "required": false,
+                "hidden": false,
+                "help": "çift ve en az 2 (şablonun topolojisi threads=2 ile cores=vcpu/2 eşleştiriyor)"
+              },
+              {
+                "dest": "locale",
+                "flags": [
+                  "--locale"
+                ],
+                "kind": "value",
+                "type": "str",
+                "default": "tr-TR",
+                "choices": null,
+                "metavar": null,
+                "nargs": null,
+                "required": false,
+                "hidden": false,
+                "help": null
+              },
+              {
+                "dest": "timezone",
+                "flags": [
+                  "--timezone"
+                ],
+                "kind": "value",
+                "type": "str",
+                "default": "Turkey Standard Time",
+                "choices": null,
+                "metavar": null,
+                "nargs": null,
+                "required": false,
+                "hidden": false,
+                "help": null
+              },
+              {
+                "dest": "image_name",
+                "flags": [
+                  "--image-name"
+                ],
+                "kind": "value",
+                "type": "str",
+                "default": "Windows 11 Pro",
+                "choices": null,
+                "metavar": null,
+                "nargs": null,
+                "required": false,
+                "hidden": false,
+                "help": "kurulacak sürümün ISO'daki adı (NAME); geçerli değerler: guest images --win-iso <iso>. Disk silinmeden önce ISO'ya karşı denetlenir"
+              },
+              {
+                "dest": "hostname",
+                "flags": [
+                  "--hostname"
+                ],
+                "kind": "value",
+                "type": "str",
+                "default": "",
+                "choices": null,
+                "metavar": null,
+                "nargs": null,
+                "required": false,
+                "hidden": false,
+                "help": null
+              },
+              {
+                "dest": "user",
+                "flags": [
+                  "--user"
+                ],
+                "kind": "value",
+                "type": "str",
+                "default": "",
+                "choices": null,
+                "metavar": null,
+                "nargs": null,
+                "required": false,
+                "hidden": false,
+                "help": null
+              },
+              {
+                "dest": "password",
+                "flags": [
+                  "--password"
+                ],
+                "kind": "value",
+                "type": "str",
+                "default": "",
+                "choices": null,
+                "metavar": null,
+                "nargs": null,
+                "required": false,
+                "hidden": false,
+                "help": "verilmezse sorulur (kabuk geçmişine düşmesin)"
+              },
+              {
+                "dest": "password_file",
+                "flags": [
+                  "--password-file"
+                ],
+                "kind": "value",
+                "type": "str",
+                "default": "",
+                "choices": null,
+                "metavar": null,
+                "nargs": null,
+                "required": false,
+                "hidden": false,
+                "help": "parolayı dosyadan oku -- ps çıktısına düşmez"
+              },
+              {
+                "dest": "enter_seconds",
+                "flags": [
+                  "--enter-seconds"
+                ],
+                "kind": "value",
+                "type": "int",
+                "default": 15,
+                "choices": null,
+                "metavar": null,
+                "nargs": null,
+                "required": false,
+                "hidden": false,
+                "help": "CD istemi için kaç sn ENTER gönderilsin (ölçüldü: istem ~9,8 sn'de kapanıyor; fazlası Setup'ın İptal düğmesine basma riski)"
+              },
+              {
+                "dest": "timeout",
+                "flags": [
+                  "--timeout"
+                ],
+                "kind": "value",
+                "type": "int",
+                "default": 45,
+                "choices": null,
+                "metavar": null,
+                "nargs": null,
+                "required": false,
+                "hidden": false,
+                "help": "dakika"
+              },
+              {
+                "dest": "force",
+                "flags": [
+                  "--force"
+                ],
+                "kind": "flag",
+                "type": "bool",
+                "default": false,
+                "choices": null,
+                "metavar": null,
+                "nargs": 0,
+                "required": false,
+                "hidden": false,
+                "help": "tanımlıysa önce temizle"
+              },
+              {
+                "dest": "setup",
+                "flags": [
+                  "--setup"
+                ],
+                "kind": "flag",
+                "type": "bool",
+                "default": false,
+                "choices": null,
+                "metavar": null,
+                "nargs": 0,
+                "required": false,
+                "hidden": false,
+                "help": "tur bitince misafir betiklerini de sür"
+              },
+              {
+                "dest": "confirm_wipe",
+                "flags": [
+                  "--confirm-wipe"
+                ],
+                "kind": "flag",
+                "type": "bool",
+                "default": false,
+                "choices": null,
+                "metavar": null,
+                "nargs": 0,
+                "required": false,
+                "hidden": false,
+                "help": "--system-nvme'nin disk onayını sorma (yalnız diski kapsar; düz VT onayı ayrıdır)"
+              },
+              {
+                "dest": "confirm_undefine",
+                "flags": [
+                  "--confirm-undefine"
+                ],
+                "kind": "flag",
+                "type": "bool",
+                "default": false,
+                "choices": null,
+                "metavar": null,
+                "nargs": 0,
+                "required": false,
+                "hidden": false,
+                "help": "sistemi fiziksel diskte olan bir domain'in tanımı kaldırılırken onay sorma (yalnız tanımı kapsar; diske hiçbir kipte yazmaz)"
+              },
+              {
+                "dest": "gpu_name",
+                "flags": [
+                  "--gpu-name"
+                ],
+                "kind": "value",
+                "type": "str",
+                "default": "",
+                "choices": null,
+                "metavar": null,
+                "nargs": null,
+                "required": false,
+                "hidden": false,
+                "help": "VDD'nin render edeceği bağdaştırıcı (boşsa misafirde keşfedilir)"
+              },
+              {
+                "dest": "secure_boot",
+                "flags": [
+                  "--secure-boot",
+                  "--no-secure-boot"
+                ],
+                "kind": "BooleanOptionalAction",
+                "type": "str",
+                "default": false,
+                "choices": null,
+                "metavar": null,
+                "nargs": 0,
+                "required": false,
+                "hidden": false,
+                "help": "tanımdan sonra varstore'a Microsoft anahtarlarını kur (virt-fw-vars gerekir; misafir zorlayıcı Secure Boot ile açılır)"
+              },
+              {
+                "dest": "host_smbios",
+                "flags": [
+                  "--host-smbios",
+                  "--no-host-smbios"
+                ],
+                "kind": "BooleanOptionalAction",
+                "type": "str",
+                "default": false,
+                "choices": null,
+                "metavar": null,
+                "nargs": 0,
+                "required": false,
+                "hidden": false,
+                "help": "host'un SMBIOS type 0/1 tablolarını (BIOS; üretici, ürün, seri, UUID) misafire yaz -- Windows bu makinenin lisansıyla etkinleşir. Seri/UUID sudo ile okunur ve yalnız domain tanımına gider"
+              },
+              {
+                "dest": "debloat",
+                "flags": [
+                  "--debloat",
+                  "--no-debloat"
+                ],
+                "kind": "BooleanOptionalAction",
+                "type": "str",
+                "default": false,
+                "choices": null,
+                "metavar": null,
+                "nargs": 0,
+                "required": false,
+                "hidden": false,
+                "help": "kurulum anında önyüklü uygulama kataloğunu kaldır, telemetriyi kıs, SmartScreen/SAC'ı kapat ve cihaz şifrelemesini engelle (specialize pass'inde; kurulum uzar). Defender'ın kendisi için --disable-defender gerekir"
+              },
+              {
+                "dest": "disable_defender",
+                "flags": [
+                  "--disable-defender",
+                  "--no-disable-defender"
+                ],
+                "kind": "BooleanOptionalAction",
+                "type": "str",
+                "default": false,
+                "choices": null,
+                "metavar": null,
+                "nargs": 0,
+                "required": false,
+                "hidden": false,
+                "help": "Windows Defender'ı kapat -- imajı Setup yerine vfioctl WinPE'de uygular ve offline kovanda kapatır (mecburen; çalışan Windows'ta Tamper Protection engelliyor)"
+              }
+            ],
+            "positionals": [],
+            "exclusive_groups": [],
+            "commands": null,
+            "help": "baştan sona bir tur koş"
+          },
+          "status": {
+            "prog": "vfioctl guest status",
+            "description": null,
+            "options": [
+              {
+                "dest": "json",
+                "flags": [
+                  "--json"
+                ],
+                "kind": "flag",
+                "type": "bool",
+                "default": false,
+                "choices": null,
+                "metavar": null,
+                "nargs": 0,
+                "required": false,
+                "hidden": false,
+                "help": "makinece okunur çıktı (sözleşme: docs/JSON.md)"
+              }
+            ],
+            "positionals": [],
+            "exclusive_groups": [],
+            "commands": null,
+            "help": "domain ve ajan durumu"
+          },
+          "secureboot": {
+            "prog": "vfioctl guest secureboot",
+            "description": null,
+            "options": [
+              {
+                "dest": "yes",
+                "flags": [
+                  "--yes"
+                ],
+                "kind": "flag",
+                "type": "bool",
+                "default": false,
+                "choices": null,
+                "metavar": null,
+                "nargs": 0,
+                "required": false,
+                "hidden": false,
+                "help": "BitLocker uyarısının onayını sorma"
+              }
+            ],
+            "positionals": [],
+            "exclusive_groups": [],
+            "commands": null,
+            "help": "var olan bir domain'in varstore'una anahtarları kur (onarım yolu)"
+          },
+          "smbios": {
+            "prog": "vfioctl guest smbios",
+            "description": null,
+            "options": [
+              {
+                "dest": "off",
+                "flags": [
+                  "--off"
+                ],
+                "kind": "flag",
+                "type": "bool",
+                "default": false,
+                "choices": null,
+                "metavar": null,
+                "nargs": 0,
+                "required": false,
+                "hidden": false,
+                "help": "-smbios çiftini kaldır; misafir QEMU'nun tablolarına döner"
+              }
+            ],
+            "positionals": [],
+            "exclusive_groups": [],
+            "commands": null,
+            "help": "var olan bir domain'e host'un SMBIOS kimliğini yaz (misafir kapalı olmalı; --off kaldırır)"
+          },
+          "screenshot": {
+            "prog": "vfioctl guest screenshot",
+            "description": null,
+            "options": [
+              {
+                "dest": "out",
+                "flags": [
+                  "--out"
+                ],
+                "kind": "value",
+                "type": "str",
+                "default": "",
+                "choices": null,
+                "metavar": null,
+                "nargs": null,
+                "required": false,
+                "hidden": false,
+                "help": null
+              }
+            ],
+            "positionals": [],
+            "exclusive_groups": [],
+            "commands": null,
+            "help": "ekran görüntüsü al"
+          },
+          "debloat": {
+            "prog": "vfioctl guest debloat",
+            "description": null,
+            "options": [],
+            "positionals": [],
+            "exclusive_groups": [],
+            "commands": null,
+            "help": "son --debloat turunun raporunu misafirden yeniden oku (ajan gerekir)"
+          },
+          "autologon": {
+            "prog": "vfioctl guest autologon",
+            "description": null,
+            "options": [
+              {
+                "dest": "user",
+                "flags": [
+                  "--user"
+                ],
+                "kind": "value",
+                "type": "str",
+                "default": "",
+                "choices": null,
+                "metavar": null,
+                "nargs": null,
+                "required": false,
+                "hidden": false,
+                "help": null
+              },
+              {
+                "dest": "password",
+                "flags": [
+                  "--password"
+                ],
+                "kind": "value",
+                "type": "str",
+                "default": "",
+                "choices": null,
+                "metavar": null,
+                "nargs": null,
+                "required": false,
+                "hidden": false,
+                "help": null
+              },
+              {
+                "dest": "password_file",
+                "flags": [
+                  "--password-file"
+                ],
+                "kind": "value",
+                "type": "str",
+                "default": "",
+                "choices": null,
+                "metavar": null,
+                "nargs": null,
+                "required": false,
+                "hidden": false,
+                "help": null
+              }
+            ],
+            "positionals": [],
+            "exclusive_groups": [],
+            "commands": null,
+            "help": "konsol oturumunu aç (ajan gerekir)"
+          },
+          "setup": {
+            "prog": "vfioctl guest setup",
+            "description": null,
+            "options": [
+              {
+                "dest": "gpu_name",
+                "flags": [
+                  "--gpu-name"
+                ],
+                "kind": "value",
+                "type": "str",
+                "default": "",
+                "choices": null,
+                "metavar": null,
+                "nargs": null,
+                "required": false,
+                "hidden": false,
+                "help": "VDD'nin render edeceği bağdaştırıcı (boşsa misafirde keşfedilir)"
+              },
+              {
+                "dest": "start",
+                "flags": [
+                  "--start"
+                ],
+                "kind": "flag",
+                "type": "bool",
+                "default": false,
+                "choices": null,
+                "metavar": null,
+                "nargs": 0,
+                "required": false,
+                "hidden": false,
+                "help": "domain kapalıysa başlat ve ajanı bekle (kartlı tur: düz VT)"
+              },
+              {
+                "dest": "timeout",
+                "flags": [
+                  "--timeout"
+                ],
+                "kind": "value",
+                "type": "int",
+                "default": 15,
+                "choices": null,
+                "metavar": null,
+                "nargs": null,
+                "required": false,
+                "hidden": false,
+                "help": "ajan için dakika (varsayılan 15)"
+              },
+              {
+                "dest": "yes",
+                "flags": [
+                  "--yes"
+                ],
+                "kind": "flag",
+                "type": "bool",
+                "default": false,
+                "choices": null,
+                "metavar": null,
+                "nargs": 0,
+                "required": false,
+                "hidden": false,
+                "help": "düz VT uyarısını sorma"
+              }
+            ],
+            "positionals": [],
+            "exclusive_groups": [],
+            "commands": null,
+            "help": "misafir betiklerini sür (VDD, LG, ekran)"
+          },
+          "images": {
+            "prog": "vfioctl guest images",
+            "description": null,
+            "options": [
+              {
+                "dest": "win_iso",
+                "flags": [
+                  "--win-iso"
+                ],
+                "kind": "value",
+                "type": "str",
+                "default": null,
+                "choices": null,
+                "metavar": null,
+                "nargs": null,
+                "required": true,
+                "hidden": false,
+                "help": "Windows kurulum ISO'su"
+              },
+              {
+                "dest": "json",
+                "flags": [
+                  "--json"
+                ],
+                "kind": "flag",
+                "type": "bool",
+                "default": false,
+                "choices": null,
+                "metavar": null,
+                "nargs": 0,
+                "required": false,
+                "hidden": false,
+                "help": "makinece okunur çıktı (sözleşme: docs/JSON.md)"
+              }
+            ],
+            "positionals": [],
+            "exclusive_groups": [],
+            "commands": null,
+            "help": "Windows ISO'sundaki imajları listele (build --image-name'in değerleri)"
+          },
+          "usb": {
+            "prog": "vfioctl guest usb",
+            "description": null,
+            "options": [
+              {
+                "dest": "attach",
+                "flags": [
+                  "--attach"
+                ],
+                "kind": "value",
+                "type": "str",
+                "default": "",
+                "choices": null,
+                "metavar": "VENDOR:PRODUCT",
+                "nargs": null,
+                "required": false,
+                "hidden": false,
+                "help": "aygıtı koşan misafire ver (ör. 8087:0032)"
+              },
+              {
+                "dest": "detach",
+                "flags": [
+                  "--detach"
+                ],
+                "kind": "value",
+                "type": "str",
+                "default": "",
+                "choices": null,
+                "metavar": "VENDOR:PRODUCT",
+                "nargs": null,
+                "required": false,
+                "hidden": false,
+                "help": "aygıtı host'a geri al"
+              },
+              {
+                "dest": "json",
+                "flags": [
+                  "--json"
+                ],
+                "kind": "flag",
+                "type": "bool",
+                "default": false,
+                "choices": null,
+                "metavar": null,
+                "nargs": 0,
+                "required": false,
+                "hidden": false,
+                "help": "durum tablosunu makinece okunur ver (sözleşme: docs/JSON.md)"
+              }
+            ],
+            "positionals": [],
+            "exclusive_groups": [],
+            "commands": null,
+            "help": "koşan misafire USB aygıtı ödünç ver / geri al"
+          },
+          "nvme": {
+            "prog": "vfioctl guest nvme",
+            "description": null,
+            "options": [
+              {
+                "dest": "attach",
+                "flags": [
+                  "--attach"
+                ],
+                "kind": "value",
+                "type": "str",
+                "default": "",
+                "choices": null,
+                "metavar": "PCI",
+                "nargs": null,
+                "required": false,
+                "hidden": false,
+                "help": "devredilecek denetleyicinin PCI adresi (0000:02:00.0)"
+              },
+              {
+                "dest": "detach",
+                "flags": [
+                  "--detach"
+                ],
+                "kind": "value",
+                "type": "str",
+                "default": "",
+                "choices": null,
+                "metavar": "PCI",
+                "nargs": null,
+                "required": false,
+                "hidden": false,
+                "help": "domain'den çıkarılacak denetleyicinin PCI adresi"
+              },
+              {
+                "dest": "confirm_unattended",
+                "flags": [
+                  "--confirm-unattended"
+                ],
+                "kind": "flag",
+                "type": "bool",
+                "default": false,
+                "choices": null,
+                "metavar": null,
+                "nargs": 0,
+                "required": false,
+                "hidden": false,
+                "help": "cevap dosyası ISO'su takılıyken de ekle (terminalsiz koşu için; EVET sorusunun yerine geçer)"
+              }
+            ],
+            "positionals": [],
+            "exclusive_groups": [],
+            "commands": null,
+            "help": "NVMe denetleyicisini domain'e ver ya da geri al"
+          },
+          "eject": {
+            "prog": "vfioctl guest eject",
+            "description": null,
+            "options": [
+              {
+                "dest": "all",
+                "flags": [
+                  "--all"
+                ],
+                "kind": "flag",
+                "type": "bool",
+                "default": false,
+                "choices": null,
+                "metavar": null,
+                "nargs": 0,
+                "required": false,
+                "hidden": false,
+                "help": "cevap dosyasıyla birlikte kurulum ISO'sunu ve virtio-win'i de çıkar"
+              },
+              {
+                "dest": "drives",
+                "flags": [
+                  "--drives"
+                ],
+                "kind": "flag",
+                "type": "bool",
+                "default": false,
+                "choices": null,
+                "metavar": null,
+                "nargs": 0,
+                "required": false,
+                "hidden": false,
+                "help": "boşaltmakla kalma, CD-ROM sürücülerini de sök (--all ile birlikte verilir; aynı veriyolunda başka disk varsa reddedilir)"
+              }
+            ],
+            "positionals": [],
+            "exclusive_groups": [],
+            "commands": null,
+            "help": "biten kurulum ortamını sürücülerden çıkar"
+          },
+          "passthrough": {
+            "prog": "vfioctl guest passthrough",
+            "description": null,
+            "options": [
+              {
+                "dest": "off",
+                "flags": [
+                  "--off"
+                ],
+                "kind": "flag",
+                "type": "bool",
+                "default": false,
+                "choices": null,
+                "metavar": null,
+                "nargs": 0,
+                "required": false,
+                "hidden": false,
+                "help": "kartı domain'den çıkar"
+              },
+              {
+                "dest": "profile",
+                "flags": [
+                  "--profile"
+                ],
+                "kind": "value",
+                "type": "str",
+                "default": null,
+                "choices": null,
+                "metavar": null,
+                "nargs": null,
+                "required": false,
+                "hidden": false,
+                "help": "DMI ile seçmek yerine adı verilen profili kullan"
+              }
+            ],
+            "positionals": [],
+            "exclusive_groups": [],
+            "commands": null,
+            "help": "kartı domain'e ver ya da geri al"
+          },
+          "clean": {
+            "prog": "vfioctl guest clean",
+            "description": null,
+            "options": [
+              {
+                "dest": "confirm_undefine",
+                "flags": [
+                  "--confirm-undefine"
+                ],
+                "kind": "flag",
+                "type": "bool",
+                "default": false,
+                "choices": null,
+                "metavar": null,
+                "nargs": 0,
+                "required": false,
+                "hidden": false,
+                "help": "sistemi fiziksel diskte olan bir domain'in tanımı kaldırılırken onay sorma (yalnız tanımı kapsar; diske hiçbir kipte yazmaz)"
+              }
+            ],
+            "positionals": [],
+            "exclusive_groups": [],
+            "commands": null,
+            "help": "domain + disk + çalışma dizini sil"
+          }
+        },
+        "commands_required": true,
+        "help": "misafir tarafı (kur, sür, kartı ver) -- kendi yardımı: guest --help"
+      },
+      "schema": {
+        "prog": "vfioctl schema",
+        "description": null,
+        "options": [],
+        "positionals": [],
+        "exclusive_groups": [],
+        "commands": null,
+        "help": "komut ağacını ve tüm seçenekleri JSON olarak dök (sözleşme: docs/JSON.md)"
+      }
+    },
+    "commands_required": true
+  }
+}

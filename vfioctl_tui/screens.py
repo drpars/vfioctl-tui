@@ -4,6 +4,8 @@ FormScreen   any vfioctl command, fields from form.py, live preview.
 ActionsScreen  a menu task: pick a domain (optional), pick an action, fill
                its form. Misafiri yönet, Cihazı misafire ver / geri al and
                Host kurulumu are three of these.
+DeviceListScreen  USB or NVMe of one domain as one pick list (devices.py);
+               Enter on a row is its --attach / --detach.
 ConfirmScreen  type EVET to go on.
 NoticeScreen   a message, nothing to confirm (the plain-VT redirect).
 FlowScreen     pick the domain a flow (flows.py) runs on, its commands shown.
@@ -28,7 +30,7 @@ from textual.widgets import (
     Static,
 )
 
-from . import form, spec, surface
+from . import devices, form, spec, vfjson
 
 OTHER = "__other__"
 PASSWORD_FILE_SHOWN = "<maskeli parola dosyası>"
@@ -36,8 +38,8 @@ PASSWORD_FILE_SHOWN = "<maskeli parola dosyası>"
 # Input hints by metavar: the shape vfioctl parses (guest/build.py USB_IDS,
 # address_parts). A hint only -- vfioctl's refusal is still the check.
 PLACEHOLDERS = {
-    "VENDOR:PRODUCT": "ör. 8087:0032 — takılı olanlar: USB durum işi",
-    "PCI": "ör. 0000:03:00.0 — adaylar: inventory",
+    "VENDOR:PRODUCT": "ör. 8087:0032 — liste: Menü → Cihazı misafire ver → USB",
+    "PCI": "ör. 0000:03:00.0 — liste: Menü → Cihazı misafire ver → NVMe",
 }
 
 
@@ -61,11 +63,7 @@ class FormScreen(Screen):
     ]
 
     def __init__(self, command: spec.Command, vfioctl: list[str],
-                 domains: list[str], prefill: dict[str, str | bool] | None = None,
-                 load_help: bool = True, focus: str | None = None):
-        """focus: the field key the opening action is about (USB/NVMe address).
-        It gets the cursor, and the form does not run with it empty -- an
-        empty --attach would quietly run the status read instead."""
+                 domains: list[str], prefill: dict[str, str | bool] | None = None):
         super().__init__()
         self.command = command
         self.vfioctl = vfioctl
@@ -73,8 +71,6 @@ class FormScreen(Screen):
         self.fields = form.fields(command)
         self.values: dict[str, str | bool] = {f.key: "" for f in self.fields}
         self.values.update(prefill or {})
-        self.load_help = load_help
-        self.focus_key = focus
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -122,50 +118,27 @@ class FormScreen(Screen):
                                   (f"kapalı ({f.option.flags[1]})", "off")],
                                  value=value or "", allow_blank=False,
                                  id=f.widget_id)
+                elif f.kind == "choice":
+                    choices = f.option.choices or ()
+                    yield Select([("vfioctl varsayılanı", "")]
+                                 + [(c, c) for c in choices],
+                                 value=value if value in choices else "",
+                                 allow_blank=False, id=f.widget_id)
                 else:
                     yield Input(value=str(value), password=f.kind == "secret",
+                                type="integer" if f.kind == "int" else "text",
                                 placeholder=PLACEHOLDERS.get(f.option.metavar or "", ""),
                                 id=f.widget_id)
-            note = ("maskeli: ps çıktısına düşmez; 0600 geçici dosyaya yazılır, "
-                    "--password-file ile verilir, koşu bitince silinir"
-                    if f.kind == "secret" else "")
-            yield Static(note, classes="help", id=f.widget_id + "-help")
+            yield Static(form.help_line(f), classes="help", id=f.widget_id + "-help")
 
     def on_mount(self) -> None:
         self.refresh_preview()
-        target = self.field_by_key(self.focus_key)
-        if target is not None:
-            self.query_one(f"#{target.widget_id}").focus()
-        else:
-            for widget in self.query("Input, Select, Checkbox"):
-                if widget.display:
-                    widget.focus()
-                    break
-        if self.load_help:
-            self.fetch_help()
-
-    @work(thread=True, exclusive=True, group="form-help")
-    def fetch_help(self) -> None:
-        texts: dict[str, str] = {}
-        for scope in form.scopes(self.command):
-            try:
-                h = surface.option_help(surface.help_text(self.vfioctl + list(scope)))
-            except Exception:  # display only: no help is a fine answer
-                continue
-            for f in self.fields:
-                if f.scope == scope and f.flag in h and f.kind != "secret":
-                    texts[f.widget_id] = h[f.flag]
-        self.app.call_from_thread(self.show_help, texts)
-
-    def show_help(self, texts: dict[str, str]) -> None:
-        for widget_id, text in texts.items():
-            for w in self.query(f"#{widget_id}-help"):
-                w.update(text)
+        for widget in self.query("Input, Select, Checkbox"):
+            if widget.display:
+                widget.focus()
+                break
 
     # -- state ------------------------------------------------------------
-
-    def field_by_key(self, key: str | None) -> form.FormField | None:
-        return next((f for f in self.fields if f.key == key), None)
 
     def field_by_id(self, widget_id: str) -> form.FormField | None:
         for f in self.fields:
@@ -223,9 +196,6 @@ class FormScreen(Screen):
 
     def action_run(self) -> None:
         problems = form.problems(self.command, self.values)
-        target = self.field_by_key(self.focus_key)
-        if target is not None and not str(self.values.get(target.key, "")).strip():
-            problems.append(f"{target.flag} boş")
         if problems:
             self.notify("Düzeltin: " + ", ".join(problems), severity="error")
             return
@@ -309,22 +279,20 @@ MANAGE_ACTIONS: tuple[tuple[str, tuple[str, ...], dict[str, str | bool]], ...] =
     ("Sil (domain + disk + çalışma dizini)", ("guest", "clean"), {}),
 )
 
-# Fourth item: the field the action is about (FormScreen focus).
+# Fourth item, if any: a pick list (DeviceListScreen) instead of a form.
 # What each step needs is vfioctl's (guest/build.py, 88a4827): usb only lends
 # to a RUNNING guest and persists nothing; nvme and passthrough only edit a
 # SHUT-OFF domain, and the card itself moves at the next start, in libvirt's
 # hook. That start is the step with the plain-VT gate (setup --start): it goes
 # through the app's two-step confirmation with the TUI's own tty shown.
-# Addresses are typed: the pick lists wait for `inventory --json` (D3) and
-# `guest status --json` (D4); inventory's text is shown, never parsed.
+# USB and NVMe are one list each (D7 idea, 2026-12-02), fed by vfioctl's JSON
+# (devices.py); the Komutlar forms still take any address by hand.
+PICK_USB = "usb"
+PICK_NVME = "nvme"
 DEVICE_ACTIONS: tuple[tuple, ...] = (
     ("Cihazlar ve host'a bedelleri (inventory)", ("inventory",), {}),
-    ("USB — misafirin aldıkları, takılı aygıtlar", ("guest", "usb"), {}),
-    ("USB — koşan misafire ödünç ver", ("guest", "usb"), {}, "guest usb:--attach"),
-    ("USB — geri al", ("guest", "usb"), {}, "guest usb:--detach"),
-    ("NVMe — misafirin aldığı denetleyiciler", ("guest", "nvme"), {}),
-    ("NVMe — kapalı misafire ver", ("guest", "nvme"), {}, "guest nvme:--attach"),
-    ("NVMe — geri al (kapalı misafir)", ("guest", "nvme"), {}, "guest nvme:--detach"),
+    ("USB — ödünç ver / geri al (koşan misafir)", ("guest", "usb"), {}, PICK_USB),
+    ("NVMe — ver / geri al (kapalı misafir)", ("guest", "nvme"), {}, PICK_NVME),
     ("Kart — kapalı misafire ver (passthrough)", ("guest", "passthrough"), {}),
     ("Kart — geri al (passthrough --off)", ("guest", "passthrough"),
      {"guest passthrough:--off": True}),
@@ -481,14 +449,13 @@ class ActionsScreen(Screen):
     BINDINGS = [Binding("escape", "cancel", "Geri")]
 
     def __init__(self, title: str, actions, vfioctl: list[str],
-                 domains: list[str] | None, load_help: bool = True):
+                 domains: list[str] | None):
         """domains=None: no domain picker (host actions)."""
         super().__init__()
         self.title_text = title
         self.actions = actions
         self.vfioctl = vfioctl
         self.domains = domains
-        self.load_help = load_help
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -526,19 +493,132 @@ class ActionsScreen(Screen):
         if event.list_view.id == "domains":
             self.query_one("#actions", ListView).focus()
             return
-        path, extra, focus = event.item.payload
+        path, extra, picker = event.item.payload
+        if picker is not None:
+            if not self.domain:
+                self.notify("Önce bir misafir seçin", severity="warning")
+                return
+            self.app.push_screen(DeviceListScreen(picker, self.vfioctl, self.domain),
+                                 self.form_done)
+            return
         prefill: dict[str, str | bool] = {}
         if self.domain and path[0] == "guest":
             prefill["guest:--name"] = self.domain
         prefill.update(extra)
         self.app.push_screen(
-            FormScreen(spec.command(*path), self.vfioctl, self.domains or [],
-                       prefill, load_help=self.load_help, focus=focus),
+            FormScreen(spec.command(*path), self.vfioctl, self.domains or [], prefill),
             self.form_done)
 
     def form_done(self, result) -> None:
         if result is not None:
             self.dismiss(result)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
+class _RowItem(ListItem):
+    def __init__(self, row: devices.Row):
+        self.row = row
+        text = Text(row.label, style="" if row.selectable else "dim")
+        if row.why:
+            text.append("\n    " + row.why, style="dim")
+        super().__init__(Static(text))
+
+
+class DeviceListScreen(Screen):
+    """One domain's USB or NVMe devices as one list (devices.py has the rules).
+
+    The list is read from vfioctl's JSON in a worker every time the screen
+    opens -- after a run, reopening shows the new state. Enter on a row
+    dismisses with the same (command, values) a form would, so the run takes
+    the app's one path: full command shown, history, vfioctl's gates. A row
+    that cannot be picked says why instead."""
+    CSS = """
+    DeviceListScreen #dev-title { padding: 0 1; text-style: bold; background: $boost; width: 100%; }
+    DeviceListScreen #dev-head { padding: 0 1; height: auto; }
+    DeviceListScreen #dev-preview { height: auto; padding: 0 1; background: $boost; }
+    DeviceListScreen #dev-list { height: 1fr; }
+    """
+    BINDINGS = [Binding("escape", "cancel", "Geri"),
+                Binding("ctrl+r", "reload", "Yeniden oku")]
+
+    TITLES = {PICK_USB: "USB — ödünç ver / geri al",
+              PICK_NVME: "NVMe — ver / geri al"}
+
+    def __init__(self, kind: str, vfioctl: list[str], domain: str):
+        super().__init__()
+        self.kind = kind
+        self.vfioctl = vfioctl
+        self.domain = domain
+        self.path = ("guest", kind)
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        yield Static(f"{self.TITLES[self.kind]} — {self.domain}", id="dev-title")
+        yield Static(Text("okunuyor…", style="dim"), id="dev-head")
+        yield ListView(id="dev-list")
+        yield Static(id="dev-preview")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.query_one("#dev-list", ListView).focus()
+        self.action_reload()
+
+    def action_reload(self) -> None:
+        self.query_one("#dev-head", Static).update(Text("okunuyor…", style="dim"))
+        self.load()
+
+    @work(thread=True, exclusive=True, group="device-list")
+    def load(self) -> None:
+        try:
+            if self.kind == PICK_USB:
+                rows, head = devices.usb_rows(vfjson.usb(self.vfioctl, self.domain))
+            else:
+                rows, head = devices.nvme_rows(vfjson.inventory(self.vfioctl),
+                                               vfjson.status(self.vfioctl, self.domain))
+        except vfjson.ReadError as exc:
+            rows, head = [], f"okunamadı: {exc}"
+        self.app.call_from_thread(self.show, rows, head)
+
+    async def show(self, rows: list[devices.Row], head: str) -> None:
+        self.query_one("#dev-head", Static).update(Text(head))
+        lst = self.query_one("#dev-list", ListView)
+        await lst.clear()
+        await lst.extend(_RowItem(r) for r in rows)
+        if rows:
+            lst.index = next((i for i, r in enumerate(rows) if r.selectable), 0)
+        self.show_preview(rows[lst.index or 0] if rows else None)
+
+    def values_for(self, row: devices.Row) -> dict[str, str | bool]:
+        return {"guest:--name": self.domain,
+                f"{' '.join(self.path)}:{row.flag}": row.value}
+
+    def show_preview(self, row: devices.Row | None) -> None:
+        text = Text()
+        if row is not None and row.selectable:
+            argv = self.vfioctl + form.build_argv(spec.command(*self.path),
+                                                  self.values_for(row), None)
+            text.append(f"$ {shlex.join(argv)}", style="bold")
+        elif row is not None:
+            text.append("seçilemez — " + (row.why or "bu durumda işlem yok"),
+                        style="dim")
+        self.query_one("#dev-preview", Static).update(text)
+
+    def on_list_view_highlighted(self, event: ListView.Highlighted) -> None:
+        if isinstance(event.item, _RowItem):
+            self.show_preview(event.item.row)
+
+    def on_list_view_selected(self, event: ListView.Selected) -> None:
+        event.stop()
+        if not isinstance(event.item, _RowItem):
+            return
+        row = event.item.row
+        if not row.selectable:
+            self.notify("Seçilemez: " + (row.why or "bu durumda işlem yok"),
+                        severity="warning")
+            return
+        self.dismiss((spec.command(*self.path), self.values_for(row)))
 
     def action_cancel(self) -> None:
         self.dismiss(None)
